@@ -1,0 +1,73 @@
+package dev.fotoply.discord.listeners;
+
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import discord4j.common.util.Snowflake;
+import discord4j.core.GatewayDiscordClient;
+import discord4j.core.event.domain.lifecycle.ReadyEvent;
+import discord4j.core.object.entity.channel.GuildMessageChannel;
+import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.store.Poll;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
+
+class PollReconciliationHandlerTest {
+
+    @Test
+    void reconcileOpenPolls_whenPollHasNoMessageId_autoClosesIt() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-missing-message", null);
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+        when(pollService.closePollIfOpen("poll-missing-message")).thenReturn(true);
+
+        new PollReconciliationHandler(pollService).reconcileOpenPolls(mock(ReadyEvent.class)).block();
+
+        verify(pollService).closePollIfOpen("poll-missing-message");
+    }
+
+    @Test
+    void reconcileOpenPolls_whenUnknownMessageError_autoClosesStalePoll() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-stale", "5555");
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+        when(pollService.closePollIfOpen("poll-stale")).thenReturn(true);
+
+        ReadyEvent event = mock(ReadyEvent.class, RETURNS_DEEP_STUBS);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        when(event.getClient()).thenReturn(client);
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.error(new RuntimeException("Unknown Message")));
+
+        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+
+        verify(pollService).closePollIfOpen("poll-stale");
+    }
+
+    @Test
+    void reconcileOpenPolls_whenUnexpectedFetchError_doesNotAutoClose() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-transient", "5555");
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+
+        ReadyEvent event = mock(ReadyEvent.class, RETURNS_DEEP_STUBS);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        when(event.getClient()).thenReturn(client);
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.error(new RuntimeException("temporary fetch failure")));
+
+        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+
+        verify(pollService, never()).closePollIfOpen("poll-transient");
+    }
+
+    private static Poll poll(String pollId, String messageId) {
+        Poll poll = new Poll(pollId, "1001", "creator", List.of("2026-04-19"), null, 0L);
+        poll.setMessageId(messageId);
+        return poll;
+    }
+}

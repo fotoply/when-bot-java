@@ -103,24 +103,40 @@ public class ReminderService {
     }
 
     public Mono<PollResponseStatus> responseStatusForPoll(Poll poll) {
-        return client.getChannelById(Snowflake.of(poll.getChannelId()))
-                .ofType(GuildMessageChannel.class)
-                .flatMapMany(GuildMessageChannel::getMembers)
-                .filter(member -> !member.isBot())
-                .filter(member -> memberMatchesRoles(member, poll.getRoleIds()))
-                .map(member -> member.getId().asString())
-                .collectList()
-                .map(eligible -> {
+        return eligibleMembersForPoll(poll)
+                .map(members -> {
                     Set<String> responders = poll.voters();
-                    LinkedHashSet<String> eligibleSet = new LinkedHashSet<>(eligible);
+                    LinkedHashSet<String> eligible = members.stream()
+                            .filter(member -> !member.isBot())
+                            .filter(member -> memberMatchesRoles(member, poll.getRoleIds()))
+                            .map(member -> member.getId().asString())
+                            .collect(Collectors.toCollection(LinkedHashSet::new));
                     LinkedHashSet<String> missing = new LinkedHashSet<>();
-                    for (String userId : eligibleSet) {
+                    for (String userId : eligible) {
                         if (!responders.contains(userId)) {
                             missing.add(userId);
                         }
                     }
-                    return new PollResponseStatus(Set.copyOf(eligibleSet), Set.copyOf(responders), Set.copyOf(missing));
+                    return new PollResponseStatus(Set.copyOf(eligible), Set.copyOf(responders), Set.copyOf(missing));
                 });
+    }
+
+    private Mono<List<Member>> eligibleMembersForPoll(Poll poll) {
+        return client.getChannelById(Snowflake.of(poll.getChannelId()))
+                .ofType(GuildMessageChannel.class)
+                .flatMap(channel -> channel.getMembers().collectList()
+                        .flatMap(channelMembers -> channel.getGuild()
+                                .flatMap(guild -> guild.getMembers()
+                                        .filter(member -> channelMembers.stream()
+                                                .noneMatch(existing -> existing.getId().equals(member.getId())))
+                                        .collectList()
+                                        .map(guildMembers -> {
+                                            List<Member> members = new ArrayList<>(channelMembers);
+                                            members.addAll(guildMembers);
+                                            return members;
+                                        }))
+                                .defaultIfEmpty(channelMembers)))
+                .defaultIfEmpty(List.of());
     }
 
     public Mono<Set<String>> nonRespondersForPoll(Poll poll) {

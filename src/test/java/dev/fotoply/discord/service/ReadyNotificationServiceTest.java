@@ -48,6 +48,24 @@ class ReadyNotificationServiceTest {
     }
 
     @Test
+    void readyNotify_onPollActivity_whenFiveOfSixEligibleResponded_doesNotSchedule() {
+        PollStore pollStore = mock(PollStore.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        reminderService.setResponseStatus(new ReminderService.PollResponseStatus(
+                Set.of("u1", "u2", "u3", "u4", "u5", "u6"),
+                Set.of("u1", "u2", "u3", "u4", "u5"),
+                Set.of("u6")
+        ));
+        Poll poll = testPoll("p1b");
+        when(pollStore.findById("p1b")).thenReturn(Optional.of(poll));
+
+        service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
+        service.onPollActivity("p1b").block();
+
+        assertThat(service.hasPending("p1b")).isFalse();
+    }
+
+    @Test
     void readyNotify_onPollActivity_whenParticipationRegresses_cancelsPendingSend() {
         PollStore pollStore = mock(PollStore.class);
         FakeReminderService reminderService = new FakeReminderService(Set.of());
