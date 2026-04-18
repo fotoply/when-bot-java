@@ -1,15 +1,19 @@
 package dev.fotoply.discord.service;
 
+import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.listeners.PollAttachmentService;
+import dev.fotoply.discord.listeners.PollInteractionHandler;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
+import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
 import discord4j.core.object.entity.Guild;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.jspecify.annotations.NonNull;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
@@ -18,8 +22,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -85,8 +89,8 @@ class PollUpdateBatchServiceTest {
         service.cancel("poll-1");
 
         Thread.sleep(500L);
-        verify(pollStore, never()).persistPollSnapshot("poll-1");
-        verify(pollService, never()).recordPollActivity("poll-1");
+        verify(pollStore, times(0)).persistPollSnapshot("poll-1");
+        verify(pollService, times(0)).recordPollActivity("poll-1");
     }
 
     @Test
@@ -126,12 +130,31 @@ class PollUpdateBatchServiceTest {
         verify(pollStore, times(1)).persistPollSnapshot("poll-1");
         verify(pollService, times(1)).recordPollActivity("poll-1");
 
-        // Ensure cancel+flush path does not leave a delayed duplicate execution behind.
         Thread.sleep(250L);
         verify(pollStore, times(1)).persistPollSnapshot("poll-1");
         verify(pollService, times(1)).recordPollActivity("poll-1");
-
         assertEquals(1, messageEditCount.get());
+    }
+
+    @Test
+    void handleButton_whenThreeRapidVoteTogglesForSamePoll_schedulesRefreshForEachToggle() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollUpdateBatchService batchService = mock(PollUpdateBatchService.class);
+        when(pollService.toggleDateVote("poll-rapid", "2026-04-19", "user-1")).thenReturn(true);
+
+        PollInteractionHandler handler = new PollInteractionHandler(pollService, new PermissionService(), batchService);
+        List<ButtonInteractionEvent> events = List.of(
+                toggleEvent(),
+                toggleEvent(),
+                toggleEvent()
+        );
+
+        for (ButtonInteractionEvent event : events) {
+            handler.handleButton(event);
+        }
+
+        verify(pollService, times(3)).toggleDateVote("poll-rapid", "2026-04-19", "user-1");
+        verify(batchService, times(3)).scheduleRefresh("poll-rapid");
     }
 
     private static final class CountingPollUpdateBatchService extends PollUpdateBatchService {
@@ -150,10 +173,17 @@ class PollUpdateBatchServiceTest {
         }
 
         @Override
-        protected Mono<Void> editPollMessage(Poll poll, Message message, Optional<Snowflake> guildId) {
+        protected Mono<@NonNull Void> editPollMessage(Poll poll, Message message, Optional<Snowflake> guildId) {
             messageEditCount.incrementAndGet();
             return Mono.empty();
         }
+    }
+
+    private static ButtonInteractionEvent toggleEvent() {
+        ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.TOGGLE_PREFIX + "poll-rapid:2026-04-19");
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("user-1");
+        return event;
     }
 }
 

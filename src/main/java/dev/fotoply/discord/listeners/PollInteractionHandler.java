@@ -7,9 +7,11 @@ import dev.fotoply.discord.service.PollUpdateBatchService;
 import dev.fotoply.discord.store.Poll;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
 import discord4j.core.event.domain.interaction.MessageInteractionEvent;
+import discord4j.core.object.entity.Member;
 import discord4j.core.object.entity.Message;
 import discord4j.rest.util.PermissionSet;
 import org.springframework.stereotype.Component;
+import org.jspecify.annotations.NonNull;
 import reactor.core.publisher.Mono;
 
 @Component
@@ -26,7 +28,7 @@ public class PollInteractionHandler {
         this.pollUpdateBatchService = pollUpdateBatchService;
     }
 
-    public Mono<Void> handleButton(ButtonInteractionEvent event) {
+    public @NonNull Mono<@NonNull Void> handleButton(@NonNull ButtonInteractionEvent event) {
         String customId = event.getCustomId();
         if (customId.startsWith(InteractionIds.TOGGLE_PREFIX)) {
             return onToggle(event, customId);
@@ -43,18 +45,18 @@ public class PollInteractionHandler {
         return Mono.empty();
     }
 
-    public Mono<Void> handleMessageContext(MessageInteractionEvent event) {
+    public @NonNull Mono<@NonNull Void> handleMessageContext(@NonNull MessageInteractionEvent event) {
         if (!"Reopen poll".equals(event.getCommandName())) {
             return Mono.empty();
         }
 
         return event.getInteraction().getMember()
-                .map(member -> member.getBasePermissions())
+                .map(Member::getBasePermissions)
                 .orElse(Mono.just(PermissionSet.none()))
                 .flatMap(perms -> handleMessageContextForPermissions(event, perms));
     }
 
-    private Mono<Void> onToggle(ButtonInteractionEvent event, String customId) {
+    private @NonNull Mono<@NonNull Void> onToggle(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
         String[] parts = customId.split(":", 4);
         if (parts.length != 4) {
             return event.reply()
@@ -82,7 +84,7 @@ public class PollInteractionHandler {
         return event.deferEdit();
     }
 
-    private Mono<Void> onToggleAll(ButtonInteractionEvent event, String customId) {
+    private @NonNull Mono<@NonNull Void> onToggleAll(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
         String pollId = customId.substring(InteractionIds.TOGGLE_ALL_PREFIX.length());
         String userId = event.getInteraction().getUser().getId().asString();
 
@@ -102,7 +104,7 @@ public class PollInteractionHandler {
         return event.deferEdit();
     }
 
-    private Mono<Void> onView(ButtonInteractionEvent event, String customId) {
+    private @NonNull Mono<@NonNull Void> onView(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
         String pollId = customId.substring(InteractionIds.VIEW_PREFIX.length());
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null || poll.isClosed()) {
@@ -120,11 +122,11 @@ public class PollInteractionHandler {
                     .withContent("Failed to update view mode.");
         }
 
-        pollUpdateBatchService.scheduleRefresh(pollId);
-        return event.deferEdit();
+        return pollUpdateBatchService.flushNow(pollId)
+                .then(event.deferEdit());
     }
 
-    private Mono<Void> onClose(ButtonInteractionEvent event, String customId) {
+    private @NonNull Mono<@NonNull Void> onClose(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
         String pollId = customId.substring(InteractionIds.CLOSE_PREFIX.length());
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null) {
@@ -135,12 +137,13 @@ public class PollInteractionHandler {
 
         String userId = event.getInteraction().getUser().getId().asString();
         return event.getInteraction().getMember()
-                .map(member -> member.getBasePermissions())
+                .map(Member::getBasePermissions)
                 .orElse(Mono.just(PermissionSet.none()))
                 .flatMap(perms -> handleCloseWithPermissions(event, poll, pollId, userId, perms));
     }
 
-    private Mono<Void> handleMessageContextForPermissions(MessageInteractionEvent event, PermissionSet perms) {
+    private @NonNull Mono<@NonNull Void> handleMessageContextForPermissions(@NonNull MessageInteractionEvent event,
+                                                                            @NonNull PermissionSet perms) {
         if (!permissionService.isAdmin(perms)) {
             return event.reply()
                     .withEphemeral(true)
@@ -174,8 +177,11 @@ public class PollInteractionHandler {
                 .withContent("Poll reopened.");
     }
 
-    private Mono<Void> handleCloseWithPermissions(ButtonInteractionEvent event, Poll poll, String pollId,
-                                                  String userId, PermissionSet perms) {
+    private @NonNull Mono<@NonNull Void> handleCloseWithPermissions(@NonNull ButtonInteractionEvent event,
+                                                                     @NonNull Poll poll,
+                                                                     @NonNull String pollId,
+                                                                     @NonNull String userId,
+                                                                     @NonNull PermissionSet perms) {
         boolean isAdmin = permissionService.isAdmin(perms);
         if (!permissionService.canManagePoll(poll, userId, isAdmin)) {
             return event.reply()
