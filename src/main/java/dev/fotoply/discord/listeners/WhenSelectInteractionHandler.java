@@ -3,12 +3,14 @@ package dev.fotoply.discord.listeners;
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PollService;
 import dev.fotoply.discord.store.Poll;
+import dev.fotoply.discord.store.SessionStore;
 import dev.fotoply.discord.util.PollRender;
 import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.SelectMenuInteractionEvent;
 import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.SelectMenu;
 import discord4j.core.object.entity.channel.MessageChannel;
+import discord4j.core.spec.MessageCreateMono;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -42,7 +44,7 @@ public class WhenSelectInteractionHandler {
 
     private Mono<Void> onWhenFirstSelect(SelectMenuInteractionEvent event) {
         String userId = event.getInteraction().getUser().getId().asString();
-        var session = pollService.getOrCreateWhenSession(userId);
+        SessionStore.Session session = pollService.getOrCreateWhenSession(userId);
 
         if (event.getValues().isEmpty()) {
             return event.reply()
@@ -110,7 +112,7 @@ public class WhenSelectInteractionHandler {
 
     private Mono<Void> onWhenLastSelect(SelectMenuInteractionEvent event) {
         String userId = event.getInteraction().getUser().getId().asString();
-        var session = pollService.findWhenSession(userId);
+        SessionStore.Session session = pollService.findWhenSession(userId);
         if (session == null || session.getFirstDate() == null) {
             return event.reply()
                     .withEphemeral(true)
@@ -152,7 +154,7 @@ public class WhenSelectInteractionHandler {
                                 Poll poll = pollService.createPollForDateRange(channel.getId().asString(), userId, range, session.getRoleIds());
                                 return pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
                                         .flatMap(gridImage -> {
-                                            var createMono = channel.createMessage(PollRender.buildContent(poll))
+                                            MessageCreateMono createMono = channel.createMessage(PollRender.buildContent(poll))
                                                     .withComponents(PollRender.buildComponents(poll));
                                             if (gridImage.isPresent()) {
                                                 createMono = createMono.withFiles(gridImage.get());

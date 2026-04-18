@@ -20,7 +20,7 @@ public final class PollRender {
     public static String buildContent(Poll poll) {
         String roleMentionPrefix = roleMentionPrefix(poll);
 
-        if (poll.getViewMode() == Poll.ViewMode.GRID) {
+        if (poll.getViewMode() == Poll.ViewMode.GRID && !poll.isClosed()) {
             StringBuilder grid = new StringBuilder();
             grid.append(roleMentionPrefix);
             grid.append("Poll (grid view)");
@@ -73,7 +73,11 @@ public final class PollRender {
 
         StringBuilder compact = new StringBuilder();
         compact.append(roleMentionPrefix);
-        compact.append("Poll").append('\n');
+        compact.append("Poll");
+        if (poll.isClosed()) {
+            compact.append(" (closed)");
+        }
+        compact.append('\n');
         for (String date : poll.getRealDates()) {
             compact.append("- ").append(date).append(": ")
                     .append(poll.getSelections().getOrDefault(date, Set.of()).size())
@@ -101,7 +105,7 @@ public final class PollRender {
     }
 
     public static Optional<MessageCreateFields.File> buildGridImageFile(Poll poll, List<GridImageRenderer.RowProfile> profiles) {
-        if (poll.getViewMode() != Poll.ViewMode.GRID) {
+        if (poll.getViewMode() != Poll.ViewMode.GRID && !poll.isClosed()) {
             return Optional.empty();
         }
 

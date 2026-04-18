@@ -1,5 +1,6 @@
 package dev.fotoply.discord;
 
+import java.io.BufferedReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -78,7 +79,7 @@ public final class Env {
             return Map.of();
         }
 
-        try (var reader = Files.newBufferedReader(path)) {
+        try (BufferedReader reader = Files.newBufferedReader(path)) {
             Properties properties = new Properties();
             properties.load(reader);
             Map<String, String> values = new HashMap<>();

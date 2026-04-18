@@ -4,6 +4,7 @@ import dev.fotoply.discord.store.Poll;
 import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.util.List;
 import java.util.Set;
@@ -35,7 +36,7 @@ class GridImageRendererTest {
         assertThat(png[2]).isEqualTo((byte) 0x4E);
         assertThat(png[3]).isEqualTo((byte) 0x47);
 
-        var image = ImageIO.read(new ByteArrayInputStream(png));
+        BufferedImage image = ImageIO.read(new ByteArrayInputStream(png));
         int argb = image.getRGB(0, 0);
         int alpha = (argb >>> 24) & 0xFF;
         assertThat(alpha).isZero();

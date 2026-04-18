@@ -9,6 +9,7 @@ import discord4j.core.object.entity.Member;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
 import discord4j.core.spec.legacy.LegacyMessageReferenceSpec;
+import discord4j.discordjson.json.MessageReferenceData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -210,7 +211,7 @@ public class ReminderService {
 
         if (poll.getMessageId() != null && !poll.getMessageId().isBlank()) {
             try {
-                var replyReference = new LegacyMessageReferenceSpec()
+                MessageReferenceData replyReference = new LegacyMessageReferenceSpec()
                         .setMessageId(Snowflake.of(poll.getMessageId()))
                         .setChannelId(channel.getId())
                         .setFailIfNotExists(false)

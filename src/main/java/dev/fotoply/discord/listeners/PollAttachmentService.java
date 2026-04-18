@@ -33,7 +33,7 @@ public class PollAttachmentService {
     }
 
     public Mono<Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
-        if (poll.getViewMode() != Poll.ViewMode.GRID) {
+        if (poll.getViewMode() != Poll.ViewMode.GRID && !poll.isClosed()) {
             return Mono.just(Optional.empty());
         }
 

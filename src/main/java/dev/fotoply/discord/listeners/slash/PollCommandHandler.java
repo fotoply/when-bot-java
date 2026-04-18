@@ -9,6 +9,7 @@ import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
 import discord4j.core.object.command.ApplicationCommandInteractionOption;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.MessageChannel;
+import discord4j.core.spec.MessageCreateMono;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -110,7 +111,7 @@ public class PollCommandHandler implements SlashCommandHandler {
     private Mono<Void> repostToChannel(ChatInputInteractionEvent event, Poll poll, MessageChannel channel) {
         return pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
                 .flatMap(gridImage -> {
-                    var createMono = channel.createMessage(PollRender.buildContent(poll))
+                    MessageCreateMono createMono = channel.createMessage(PollRender.buildContent(poll))
                             .withComponents(PollRender.buildComponents(poll));
                     if (gridImage.isPresent()) {
                         createMono = createMono.withFiles(gridImage.get());

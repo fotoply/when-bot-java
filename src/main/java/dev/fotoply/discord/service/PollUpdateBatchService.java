@@ -8,6 +8,7 @@ import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
+import discord4j.core.spec.MessageEditMono;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -156,7 +157,7 @@ public class PollUpdateBatchService {
     protected Mono<Void> editPollMessage(Poll poll, Message message, Optional<Snowflake> guildId) {
         return pollAttachmentService.buildGridImageFile(poll, guildId, client)
                 .flatMap(gridImage -> {
-                    var editMono = message.edit()
+                    MessageEditMono editMono = message.edit()
                             .withContentOrNull(PollRender.buildContent(poll))
                             .withComponents(PollRender.buildComponents(poll))
                             .withAttachmentsOrNull(List.of());

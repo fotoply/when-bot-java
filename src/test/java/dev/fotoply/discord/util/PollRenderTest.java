@@ -2,10 +2,12 @@ package dev.fotoply.discord.util;
 
 import dev.fotoply.discord.store.Poll;
 import discord4j.core.object.component.ActionRow;
+import discord4j.core.spec.MessageCreateFields;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.IntStream;
 
@@ -18,7 +20,7 @@ class PollRenderTest {
         Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
-        var file = PollRender.buildGridImageFile(poll);
+        Optional<MessageCreateFields.File> file = PollRender.buildGridImageFile(poll);
 
         assertThat(file).isPresent();
         assertThat(file.orElseThrow().name()).isEqualTo(PollRender.GRID_IMAGE_FILENAME);
@@ -43,6 +45,18 @@ class PollRenderTest {
         poll.setViewMode(Poll.ViewMode.LIST);
 
         assertThat(PollRender.buildGridImageFile(poll)).isEmpty();
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenClosedAndViewModeList_buildsAttachment() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.LIST);
+        poll.setClosed(true);
+
+        Optional<MessageCreateFields.File> file = PollRender.buildGridImageFile(poll);
+
+        assertThat(file).isPresent();
+        assertThat(file.orElseThrow().name()).isEqualTo(PollRender.GRID_IMAGE_FILENAME);
     }
 
     @Test
@@ -87,6 +101,21 @@ class PollRenderTest {
 
         assertThat(content).startsWith("Poll (closed)\n");
         assertThat(content).contains("- None of these dates: <@u2>");
+    }
+
+    @Test
+    void listRender_buildContent_whenClosedAndViewModeGrid_stillShowsDateList() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+        poll.setClosed(true);
+        poll.getSelections().get("2026-04-19").add("u1");
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).startsWith("Poll (closed)\n");
+        assertThat(content).contains("2026-04-19:");
+        assertThat(content).contains("Voters:");
+        assertThat(content).doesNotContain("Poll (grid view)");
     }
 
     @Test
