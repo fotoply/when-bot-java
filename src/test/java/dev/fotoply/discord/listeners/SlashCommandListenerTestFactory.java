@@ -15,10 +15,12 @@ import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.PollStore;
 import dev.fotoply.discord.store.SessionStore;
 import discord4j.core.GatewayDiscordClient;
+import reactor.core.publisher.Mono;
 
 import java.util.List;
 
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 final class SlashCommandListenerTestFactory {
 
@@ -36,6 +38,7 @@ final class SlashCommandListenerTestFactory {
         PollAttachmentService pollAttachmentService = new PollAttachmentService();
         PollService pollService = new PollService(pollStore, sessionStore, configService, readyNotificationService);
         PollUpdateBatchService pollUpdateBatchService = mock(PollUpdateBatchService.class);
+        when(pollUpdateBatchService.flushNow(org.mockito.ArgumentMatchers.anyString())).thenReturn(Mono.empty());
 
         PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
                 pollService,
