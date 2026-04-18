@@ -148,14 +148,11 @@ public final class GridImageRenderer {
         if (Poll.NONE.equals(key)) {
             return false;
         }
-        Set<String> realVoters = new java.util.LinkedHashSet<>();
-        for (String date : poll.getRealDates()) {
-            realVoters.addAll(poll.getSelections().getOrDefault(date, Set.of()));
-        }
-        if (realVoters.isEmpty()) {
+        Set<String> allCurrentVoters = poll.voters();
+        if (allCurrentVoters.isEmpty()) {
             return false;
         }
-        return poll.getSelections().getOrDefault(key, Set.of()).containsAll(realVoters);
+        return poll.getSelections().getOrDefault(key, Set.of()).containsAll(allCurrentVoters);
     }
 
     private static int estimateRowLabelWidth(List<RowProfile> rows, Font font) {

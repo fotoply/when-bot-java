@@ -102,7 +102,7 @@ public class ReminderService {
                 .defaultIfEmpty(0);
     }
 
-    public Mono<Set<String>> nonRespondersForPoll(Poll poll) {
+    public Mono<PollResponseStatus> responseStatusForPoll(Poll poll) {
         return client.getChannelById(Snowflake.of(poll.getChannelId()))
                 .ofType(GuildMessageChannel.class)
                 .flatMapMany(GuildMessageChannel::getMembers)
@@ -112,15 +112,19 @@ public class ReminderService {
                 .collectList()
                 .map(eligible -> {
                     Set<String> responders = poll.voters();
+                    LinkedHashSet<String> eligibleSet = new LinkedHashSet<>(eligible);
                     LinkedHashSet<String> missing = new LinkedHashSet<>();
-                    for (String userId : eligible) {
+                    for (String userId : eligibleSet) {
                         if (!responders.contains(userId)) {
                             missing.add(userId);
                         }
                     }
-                    return Set.copyOf(missing);
-                })
-                .switchIfEmpty(Mono.just(Set.of()));
+                    return new PollResponseStatus(Set.copyOf(eligibleSet), Set.copyOf(responders), Set.copyOf(missing));
+                });
+    }
+
+    public Mono<Set<String>> nonRespondersForPoll(Poll poll) {
+        return responseStatusForPoll(poll).map(PollResponseStatus::nonResponderIds);
     }
 
     protected boolean memberMatchesRoles(Member member, Set<String> targetRoleIds) {
@@ -316,6 +320,16 @@ public class ReminderService {
             Long lastSentEpochMs,
             String lastSlot
     ) {
+    }
+
+    public record PollResponseStatus(
+            Set<String> eligibleIds,
+            Set<String> responderIds,
+            Set<String> nonResponderIds
+    ) {
+        public boolean everyoneEligibleResponded() {
+            return !eligibleIds.isEmpty() && nonResponderIds.isEmpty();
+        }
     }
 }
 

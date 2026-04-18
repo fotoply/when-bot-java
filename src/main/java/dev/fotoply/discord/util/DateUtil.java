@@ -12,6 +12,7 @@ public final class DateUtil {
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final DateTimeFormatter DAY_SHORT = DateTimeFormatter.ofPattern("EEE", Locale.ENGLISH);
     private static final DateTimeFormatter LABEL = DateTimeFormatter.ofPattern("EEE yyyy-MM-dd", Locale.ENGLISH);
+    private static final DateTimeFormatter DAY_MONTH_LABEL = DateTimeFormatter.ofPattern("EEE MM/dd", Locale.ENGLISH);
 
     private DateUtil() {
     }
@@ -58,6 +59,10 @@ public final class DateUtil {
 
     public static String dayShort(LocalDate date) {
         return date.format(DAY_SHORT);
+    }
+
+    public static String dayMonthLabel(String iso) {
+        return LocalDate.parse(iso, ISO).format(DAY_MONTH_LABEL);
     }
 }
 

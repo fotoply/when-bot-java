@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -199,6 +200,20 @@ class ReadyNotificationServiceTest {
     }
 
     @Test
+    void readyNotify_onPollActivity_whenNoEligibleMembers_doesNotSchedule() {
+        PollStore pollStore = mock(PollStore.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        reminderService.setResponseStatus(new ReminderService.PollResponseStatus(Set.of(), Set.of(), Set.of()));
+        Poll poll = testPoll("p7d");
+        when(pollStore.findById("p7d")).thenReturn(Optional.of(poll));
+
+        service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
+        service.onPollActivity("p7d").block();
+
+        assertThat(service.hasPending("p7d")).isFalse();
+    }
+
+    @Test
     void readyNotify_readyConfig_whenGuildLookupFails_returnsDefaults() {
         PollStore pollStore = mock(PollStore.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
@@ -280,20 +295,34 @@ class ReadyNotificationServiceTest {
 
 
     private static class FakeReminderService extends ReminderService {
-        private Set<String> nonResponders;
+        private PollResponseStatus responseStatus;
 
         FakeReminderService(Set<String> nonResponders) {
             super(null, null);
-            this.nonResponders = Objects.requireNonNull(nonResponders);
+            this.responseStatus = statusFromNonResponders(Objects.requireNonNull(nonResponders));
         }
 
         void setNonResponders(Set<String> nonResponders) {
-            this.nonResponders = Objects.requireNonNull(nonResponders);
+            this.responseStatus = statusFromNonResponders(Objects.requireNonNull(nonResponders));
+        }
+
+        void setResponseStatus(PollResponseStatus responseStatus) {
+            this.responseStatus = Objects.requireNonNull(responseStatus);
+        }
+
+        private static PollResponseStatus statusFromNonResponders(Set<String> nonResponders) {
+            LinkedHashSet<String> eligible = new LinkedHashSet<>();
+            eligible.add("u1");
+            eligible.addAll(nonResponders);
+
+            LinkedHashSet<String> responders = new LinkedHashSet<>(eligible);
+            responders.removeAll(nonResponders);
+            return new PollResponseStatus(Set.copyOf(eligible), Set.copyOf(responders), Set.copyOf(nonResponders));
         }
 
         @Override
-        public Mono<Set<String>> nonRespondersForPoll(Poll poll) {
-            return Mono.just(nonResponders);
+        public Mono<PollResponseStatus> responseStatusForPoll(Poll poll) {
+            return Mono.just(responseStatus);
         }
     }
 

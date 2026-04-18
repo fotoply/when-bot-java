@@ -36,7 +36,7 @@ class PollRenderTest {
 
         assertThat(content).startsWith("Poll (grid view)");
         assertThat(content).doesNotContain("2026-04-19:");
-        assertThat(content).doesNotContain("Voters:");
+        assertThat(content).doesNotContain("Votes:");
     }
 
     @Test
@@ -113,8 +113,8 @@ class PollRenderTest {
         String content = PollRender.buildContent(poll);
 
         assertThat(content).startsWith("Poll (closed)\n");
-        assertThat(content).contains("2026-04-19:");
-        assertThat(content).contains("Voters:");
+        assertThat(content).contains("Sun 04/19:");
+        assertThat(content).contains("Votes:");
         assertThat(content).doesNotContain("Poll (grid view)");
     }
 
@@ -126,8 +126,30 @@ class PollRenderTest {
 
         String content = PollRender.buildContent(poll);
 
-        assertThat(content).contains("⭐ 2026-04-19:");
-        assertThat(content).contains("- 2026-04-20:");
+        assertThat(content).contains("⭐ Sun 04/19:");
+        assertThat(content).contains("- Mon 04/20:");
+    }
+
+    @Test
+    void listRender_buildContent_whenVotersExist_includesVotesMentionsFooter() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.getSelections().get("2026-04-19").addAll(Set.of("u2", "u1"));
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).contains("Votes: <@u1> <@u2>");
+    }
+
+    @Test
+    void components_buildComponents_whenDatesPresent_usesDayMonthButtonLabels() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+
+        List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
+
+        assertThat(rows).isNotEmpty();
+        assertThat(rows.getFirst().getChildren().getFirst().getData().label().toString())
+                .contains("Sun 04/19")
+                .doesNotContain("2026");
     }
 
     @Test

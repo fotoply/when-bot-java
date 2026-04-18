@@ -40,5 +40,19 @@ class PollAttachmentServiceTest {
         assertThat(file.orElseThrow()).isPresent();
         assertThat(file.orElseThrow().orElseThrow().name()).isEqualTo("poll-grid.png");
     }
+
+    @Test
+    void normalizeLabel_whenValueContainsSlash_ignoresSlashForCounting() {
+        String label = PollAttachmentService.normalizeLabel("Alpha / Beta Gamma", "fallback");
+
+        assertThat(label).isEqualTo("Alpha Beta");
+    }
+
+    @Test
+    void normalizeLabel_whenFirstFifteenIsShorter_prefersFirstFifteenCharacters() {
+        String label = PollAttachmentService.normalizeLabel("Extraordinary Name Here", "fallback");
+
+        assertThat(label).isEqualTo("Extraordinary N");
+    }
 }
 

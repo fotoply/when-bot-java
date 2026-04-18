@@ -38,16 +38,13 @@ public final class PollRender {
         }
         builder.append('\n');
 
-        Set<String> realVoters = new LinkedHashSet<>();
-        for (String date : poll.getRealDates()) {
-            realVoters.addAll(poll.getSelections().getOrDefault(date, Set.of()));
-        }
+        Set<String> allCurrentVoters = poll.voters();
 
         for (String date : poll.getRealDates()) {
             Set<String> voters = poll.getSelections().getOrDefault(date, Set.of());
-            boolean all = !realVoters.isEmpty() && voters.containsAll(realVoters);
+            boolean all = !allCurrentVoters.isEmpty() && voters.containsAll(allCurrentVoters);
             builder.append(all ? "⭐ " : "- ")
-                    .append(date)
+                    .append(displayDate(date))
                     .append(": ")
                     .append(voters.stream().sorted().map(id -> "<@" + id + ">")
                             .reduce((a, b) -> a + " " + b).orElse("(none)"))
@@ -61,9 +58,8 @@ public final class PollRender {
                     .append('\n');
         }
 
-        Set<String> voters = poll.voters();
-        builder.append("Voters: ")
-                .append(voters.stream().sorted().map(id -> "<@" + id + ">")
+        builder.append("Votes: ")
+                .append(allCurrentVoters.stream().sorted().map(id -> "<@" + id + ">")
                         .reduce((a, b) -> a + " " + b).orElse("(none)"));
 
         String content = builder.toString();
@@ -79,11 +75,11 @@ public final class PollRender {
         }
         compact.append('\n');
         for (String date : poll.getRealDates()) {
-            compact.append("- ").append(date).append(": ")
+            compact.append("- ").append(displayDate(date)).append(": ")
                     .append(poll.getSelections().getOrDefault(date, Set.of()).size())
                     .append(" votes\n");
         }
-        compact.append("Voters: ").append(voters.size());
+        compact.append("Votes: ").append(allCurrentVoters.size());
         if (compact.length() <= 2000) {
             return compact.toString();
         }
@@ -128,7 +124,7 @@ public final class PollRender {
 
         List<Button> allButtons = new ArrayList<>();
         for (String date : poll.getRealDates()) {
-            allButtons.add(Button.secondary(InteractionIds.TOGGLE_PREFIX + poll.getId() + ":" + date, DateUtil.label(date)));
+            allButtons.add(Button.secondary(InteractionIds.TOGGLE_PREFIX + poll.getId() + ":" + date, displayDate(date)));
         }
         allButtons.add(Button.secondary(InteractionIds.TOGGLE_PREFIX + poll.getId() + ":" + Poll.NONE, "None of these dates"));
 
@@ -158,5 +154,12 @@ public final class PollRender {
         }
 
         return new ArrayList<>(rows);
+    }
+
+    private static String displayDate(String date) {
+        if (DateUtil.isValidIsoDate(date)) {
+            return DateUtil.dayMonthLabel(date);
+        }
+        return date;
     }
 }

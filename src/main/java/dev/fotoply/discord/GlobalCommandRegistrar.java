@@ -8,6 +8,7 @@ import discord4j.rest.RestClient;
 import discord4j.rest.service.ApplicationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.jspecify.annotations.NonNull;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.io.Resource;
@@ -18,6 +19,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -33,7 +35,7 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
     }
 
     @Override
-    public void run(ApplicationArguments args) throws IOException {
+    public void run(@NonNull ApplicationArguments args) throws IOException {
         syncCommands(false);
     }
 
@@ -46,13 +48,17 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
         PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
 
         List<ApplicationCommandRequest> commands = new ArrayList<>();
-        for (Resource resource : resolver.getResources("commands/*.json")) {
+        Resource[] commandResources = resolver.getResources("classpath*:commands/*.json");
+        if (commandResources.length == 0) {
+            throw new IOException("No command definitions found on the classpath under commands/*.json");
+        }
+        for (Resource resource : commandResources) {
             commands.add(mapper.getObjectMapper().readValue(resource.getInputStream(), ApplicationCommandRequest.class));
         }
         Set<String> expectedNames = commands.stream().map(ApplicationCommandRequest::name).collect(Collectors.toSet());
 
         ApplicationService applicationService = client.getApplicationService();
-        long appId = client.getApplicationId().block();
+        long appId = Objects.requireNonNull(client.getApplicationId().block(), "Discord application id must not be null");
         String guildId = resolveGuildId();
 
         if (guildId != null && !guildId.isBlank()) {

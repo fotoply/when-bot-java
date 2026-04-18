@@ -55,9 +55,9 @@ public class ReadyNotificationService {
             return Mono.empty();
         }
 
-        return reminderService.nonRespondersForPoll(poll)
-                .flatMap(nonResponders -> {
-                    if (!nonResponders.isEmpty()) {
+        return reminderService.responseStatusForPoll(poll)
+                .flatMap(status -> {
+                    if (!status.everyoneEligibleResponded()) {
                         cancelPending(pollId);
                         if (poll.getReadyNotifiedAt() != null) {
                             try {
@@ -103,9 +103,9 @@ public class ReadyNotificationService {
             return Mono.empty();
         }
 
-        return reminderService.nonRespondersForPoll(poll)
-                .flatMap(nonResponders -> {
-                    if (!nonResponders.isEmpty()) {
+        return reminderService.responseStatusForPoll(poll)
+                .flatMap(status -> {
+                    if (!status.everyoneEligibleResponded()) {
                         cancelPending(pollId);
                         return Mono.empty();
                     }

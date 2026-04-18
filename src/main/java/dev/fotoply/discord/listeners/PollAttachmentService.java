@@ -24,12 +24,20 @@ public class PollAttachmentService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(PollAttachmentService.class);
 
-    private static String normalizeLabel(String label, String fallback) {
+    static String normalizeLabel(String label, String fallback) {
         if (label == null) {
             return fallback;
         }
-        String trimmed = label.trim();
-        return trimmed.isEmpty() ? fallback : trimmed;
+        String cleaned = label.replace("/", "").trim().replaceAll("\\s+", " ");
+        if (cleaned.isEmpty()) {
+            return fallback;
+        }
+
+        String[] words = cleaned.split(" ");
+        String twoWords = words.length <= 2 ? cleaned : words[0] + " " + words[1];
+        String firstFifteen = cleaned.length() <= 15 ? cleaned : cleaned.substring(0, 15).trim();
+
+        return firstFifteen.length() <= twoWords.length() ? firstFifteen : twoWords;
     }
 
     public Mono<Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {

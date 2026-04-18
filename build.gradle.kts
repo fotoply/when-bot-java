@@ -9,6 +9,10 @@ plugins {
 group = "dev.fotoply.discord"
 version = "1"
 
+springBoot {
+    mainClass.set("dev.fotoply.discord.SpringBot")
+}
+
 repositories {
     mavenCentral()
 }
@@ -33,6 +37,14 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
     finalizedBy(tasks.jacocoTestReport)
+}
+
+tasks.jar {
+    enabled = false
+}
+
+tasks.bootJar {
+    archiveFileName.set("${project.name}.jar")
 }
 
 tasks.jacocoTestReport {
