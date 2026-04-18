@@ -231,7 +231,7 @@ public class PollStore implements AutoCloseable {
                 .toList();
     }
 
-    public synchronized boolean toggleVote(String pollId, String date, String userId) throws Exception {
+    public synchronized boolean toggleVote(String pollId, String date, String userId) {
         Poll poll = pollsById.get(pollId);
         if (poll == null || poll.isClosed() || !poll.getSelections().containsKey(date)) {
             return false;
@@ -244,24 +244,19 @@ public class PollStore implements AutoCloseable {
             if (Poll.NONE.equals(date)) {
                 for (String d : poll.getRealDates()) {
                     poll.getSelections().get(d).remove(userId);
-                    deleteVoteRow(pollId, d, userId);
                 }
             } else {
                 poll.getSelections().get(Poll.NONE).remove(userId);
-                deleteVoteRow(pollId, Poll.NONE, userId);
             }
-
-            insertVoteRow(pollId, date, userId);
         } else {
             selected.remove(userId);
-            deleteVoteRow(pollId, date, userId);
         }
 
         clearReadyNotificationState(pollId);
         return true;
     }
 
-    public synchronized boolean toggleAll(String pollId, String userId) throws Exception {
+    public synchronized boolean toggleAll(String pollId, String userId) {
         Poll poll = pollsById.get(pollId);
         if (poll == null || poll.isClosed()) {
             return false;
@@ -273,42 +268,95 @@ public class PollStore implements AutoCloseable {
         for (String date : realDates) {
             if (allSelected) {
                 poll.getSelections().get(date).remove(userId);
-                deleteVoteRow(pollId, date, userId);
             } else {
                 poll.getSelections().get(date).add(userId);
-                insertVoteRow(pollId, date, userId);
             }
         }
 
         if (!allSelected) {
             poll.getSelections().get(Poll.NONE).remove(userId);
-            deleteVoteRow(pollId, Poll.NONE, userId);
         }
 
         clearReadyNotificationState(pollId);
         return true;
     }
 
-    private void insertVoteRow(String pollId, String date, String userId) throws Exception {
-        try (PreparedStatement insert = connection.prepareStatement("INSERT OR IGNORE INTO poll_votes(poll_id, date, user_id) VALUES (?, ?, ?)")) {
-            insert.setString(1, pollId);
-            insert.setString(2, date);
-            insert.setString(3, userId);
-            insert.executeUpdate();
+    public synchronized void persistPollSnapshot(String pollId) throws Exception {
+        Poll poll = pollsById.get(pollId);
+        if (poll == null) {
+            return;
+        }
+
+        boolean previousAutoCommit = connection.getAutoCommit();
+        if (previousAutoCommit) {
+            connection.setAutoCommit(false);
+        }
+
+        try {
+            try (PreparedStatement update = connection.prepareStatement(
+                    "UPDATE polls SET channel_id = ?, message_id = ?, closed = ?, view_mode = ?, reminder_message_id = ?, roles = ?, ready_notified_at = ? WHERE id = ?")) {
+                update.setString(1, poll.getChannelId());
+                update.setString(2, poll.getMessageId());
+                update.setInt(3, poll.isClosed() ? 1 : 0);
+                update.setString(4, poll.getViewMode().name());
+                update.setString(5, poll.getReminderMessageId());
+                update.setString(6, poll.getRoleIds().isEmpty() ? null : mapper.writeValueAsString(poll.getRoleIds()));
+                if (poll.getReadyNotifiedAt() == null) {
+                    update.setNull(7, java.sql.Types.BIGINT);
+                } else {
+                    update.setLong(7, poll.getReadyNotifiedAt());
+                }
+                update.setString(8, pollId);
+                update.executeUpdate();
+            }
+
+            try (PreparedStatement deleteVotes = connection.prepareStatement("DELETE FROM poll_votes WHERE poll_id = ?")) {
+                deleteVotes.setString(1, pollId);
+                deleteVotes.executeUpdate();
+            }
+
+            try (PreparedStatement ensureDate = connection.prepareStatement("INSERT OR IGNORE INTO poll_dates(poll_id, date) VALUES (?, ?)")) {
+                try (PreparedStatement insertVote = connection.prepareStatement("INSERT OR IGNORE INTO poll_votes(poll_id, date, user_id) VALUES (?, ?, ?)")) {
+                    for (Map.Entry<String, Set<String>> entry : poll.getSelections().entrySet()) {
+                        String date = entry.getKey();
+                        ensureDate.setString(1, pollId);
+                        ensureDate.setString(2, date);
+                        ensureDate.executeUpdate();
+
+                        for (String userId : entry.getValue()) {
+                            insertVote.setString(1, pollId);
+                            insertVote.setString(2, date);
+                            insertVote.setString(3, userId);
+                            insertVote.executeUpdate();
+                        }
+                    }
+                }
+            }
+
+            if (previousAutoCommit) {
+                connection.commit();
+            }
+        } catch (Exception e) {
+            if (previousAutoCommit) {
+                try {
+                    connection.rollback();
+                } catch (Exception rollbackError) {
+                    LOGGER.warn("Failed rolling back poll snapshot flush for {}", pollId, rollbackError);
+                }
+            }
+            throw e;
+        } finally {
+            if (previousAutoCommit) {
+                connection.setAutoCommit(true);
+            }
         }
     }
 
-    private void deleteVoteRow(String pollId, String date, String userId) throws Exception {
-        try (PreparedStatement delete = connection.prepareStatement("DELETE FROM poll_votes WHERE poll_id = ? AND date = ? AND user_id = ?")) {
-            delete.setString(1, pollId);
-            delete.setString(2, date);
-            delete.setString(3, userId);
-            delete.executeUpdate();
+    private void clearReadyNotificationState(String pollId) {
+        Poll poll = pollsById.get(pollId);
+        if (poll != null) {
+            poll.setReadyNotifiedAt(null);
         }
-    }
-
-    private void clearReadyNotificationState(String pollId) throws Exception {
-        setReadyNotifiedAt(pollId, null);
     }
 
     public synchronized void setMessageAndChannel(String pollId, String channelId, String messageId) throws Exception {
@@ -346,11 +394,8 @@ public class PollStore implements AutoCloseable {
         if (poll == null || poll.isClosed()) {
             return false;
         }
-        try (PreparedStatement update = connection.prepareStatement("UPDATE polls SET closed = 1 WHERE id = ?")) {
-            update.setString(1, pollId);
-            update.executeUpdate();
-        }
         poll.setClosed(true);
+        persistPollSnapshot(pollId);
         return true;
     }
 
@@ -359,11 +404,8 @@ public class PollStore implements AutoCloseable {
         if (poll == null || !poll.isClosed()) {
             return false;
         }
-        try (PreparedStatement update = connection.prepareStatement("UPDATE polls SET closed = 0 WHERE id = ?")) {
-            update.setString(1, pollId);
-            update.executeUpdate();
-        }
         poll.setClosed(false);
+        persistPollSnapshot(pollId);
         return true;
     }
 

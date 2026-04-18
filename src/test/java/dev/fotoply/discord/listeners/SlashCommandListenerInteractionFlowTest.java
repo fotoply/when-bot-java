@@ -56,7 +56,6 @@ class SlashCommandListenerInteractionFlowTest {
         ButtonInteractionEvent event = SlashCommandListenerFixtures.closeButtonEvent("poll-2", "admin-user", admin);
         Poll poll = new Poll("poll-2", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
 
-        when(event.getInteraction().getMessage()).thenReturn(Optional.empty());
         when(pollStore.findById("poll-2")).thenReturn(Optional.of(poll));
         when(pollStore.closePoll("poll-2")).thenReturn(true);
 
@@ -64,7 +63,7 @@ class SlashCommandListenerInteractionFlowTest {
 
         verify(pollStore).closePoll("poll-2");
         verify(readyNotificationService).cancelPending("poll-2");
-        verify(event.reply().withEphemeral(true)).withContent("Could not resolve poll message.");
+        verify(event).deferEdit();
     }
 }
 

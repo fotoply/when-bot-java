@@ -3,10 +3,8 @@ package dev.fotoply.discord.listeners;
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.PollUpdateBatchService;
 import dev.fotoply.discord.store.Poll;
-import dev.fotoply.discord.util.PollRender;
-import discord4j.common.util.Snowflake;
-import discord4j.core.GatewayDiscordClient;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
 import discord4j.core.event.domain.interaction.MessageInteractionEvent;
 import discord4j.core.object.entity.Message;
@@ -14,21 +12,18 @@ import discord4j.rest.util.PermissionSet;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
-import java.util.List;
-import java.util.Optional;
-
 @Component
 public class PollInteractionHandler {
 
     private final PollService pollService;
     private final PermissionService permissionService;
-    private final PollAttachmentService pollAttachmentService;
+    private final PollUpdateBatchService pollUpdateBatchService;
 
     public PollInteractionHandler(PollService pollService, PermissionService permissionService,
-                                  PollAttachmentService pollAttachmentService) {
+                                  PollUpdateBatchService pollUpdateBatchService) {
         this.pollService = pollService;
         this.permissionService = permissionService;
-        this.pollAttachmentService = pollAttachmentService;
+        this.pollUpdateBatchService = pollUpdateBatchService;
     }
 
     public Mono<Void> handleButton(ButtonInteractionEvent event) {
@@ -83,8 +78,8 @@ public class PollInteractionHandler {
                     .withContent("Vote failed: " + e.getMessage());
         }
 
-        return refreshPollMessage(event, pollId)
-                .doOnSuccess(_ -> pollService.recordPollActivity(pollId));
+        pollUpdateBatchService.scheduleRefresh(pollId);
+        return event.deferEdit();
     }
 
     private Mono<Void> onToggleAll(ButtonInteractionEvent event, String customId) {
@@ -103,8 +98,8 @@ public class PollInteractionHandler {
                     .withContent("Toggle all failed: " + e.getMessage());
         }
 
-        return refreshPollMessage(event, pollId)
-                .doOnSuccess(_ -> pollService.recordPollActivity(pollId));
+        pollUpdateBatchService.scheduleRefresh(pollId);
+        return event.deferEdit();
     }
 
     private Mono<Void> onView(ButtonInteractionEvent event, String customId) {
@@ -125,7 +120,8 @@ public class PollInteractionHandler {
                     .withContent("Failed to update view mode.");
         }
 
-        return refreshPollMessage(event, pollId);
+        pollUpdateBatchService.scheduleRefresh(pollId);
+        return event.deferEdit();
     }
 
     private Mono<Void> onClose(ButtonInteractionEvent event, String customId) {
@@ -166,19 +162,16 @@ public class PollInteractionHandler {
 
         try {
             pollService.reopenPollById(poll.getId());
-            pollService.recordPollActivity(poll.getId());
         } catch (Exception e) {
             return event.reply()
                     .withEphemeral(true)
                     .withContent("Failed to reopen poll.");
         }
 
-        return refreshPollMessage(poll, target, event.getInteraction().getGuildId(), event.getClient())
-                .then(event.reply()
-                        .withEphemeral(true)
-                        .withContent("Poll reopened."))
-                .onErrorResume(_ -> event.reply().withEphemeral(true)
-                        .withContent("Poll reopened but original message could not be edited."));
+        pollUpdateBatchService.scheduleRefresh(poll.getId());
+        return event.reply()
+                .withEphemeral(true)
+                .withContent("Poll reopened.");
     }
 
     private Mono<Void> handleCloseWithPermissions(ButtonInteractionEvent event, Poll poll, String pollId,
@@ -203,44 +196,8 @@ public class PollInteractionHandler {
                     .withContent("Close failed.");
         }
 
-        return refreshPollMessage(event, pollId);
-    }
-
-    private Mono<Void> refreshPollMessage(ButtonInteractionEvent event, String pollId) {
-        Poll poll = pollService.findPoll(pollId).orElse(null);
-        if (poll == null) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Poll not found.");
-        }
-
-        var message = event.getInteraction().getMessage().orElse(null);
-        if (message == null) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Could not resolve poll message.");
-        }
-
-        return refreshPollMessage(poll, message, event.getInteraction().getGuildId(), event.getClient())
-                .then(event.deferEdit())
-                .onErrorResume(_ -> event.reply()
-                        .withEphemeral(true)
-                        .withContent("Failed to refresh poll message."));
-    }
-
-    private Mono<Void> refreshPollMessage(Poll poll, Message message, Optional<Snowflake> guildId,
-                                          GatewayDiscordClient client) {
-        return pollAttachmentService.buildGridImageFile(poll, guildId, client)
-                .flatMap(gridImage -> {
-                    var editMono = message.edit()
-                            .withContentOrNull(PollRender.buildContent(poll))
-                            .withComponents(PollRender.buildComponents(poll))
-                            .withAttachmentsOrNull(List.of());
-                    if (gridImage.isPresent()) {
-                        editMono = editMono.withFiles(gridImage.get());
-                    }
-                    return editMono.then();
-                });
+        return pollUpdateBatchService.flushNow(pollId)
+                .then(event.deferEdit());
     }
 }
 

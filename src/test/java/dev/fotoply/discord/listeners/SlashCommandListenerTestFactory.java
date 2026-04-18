@@ -9,6 +9,7 @@ import dev.fotoply.discord.listeners.slash.WhenCommandHandler;
 import dev.fotoply.discord.service.ConfigService;
 import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.PollUpdateBatchService;
 import dev.fotoply.discord.service.ReadyNotificationService;
 import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.PollStore;
@@ -34,11 +35,12 @@ final class SlashCommandListenerTestFactory {
         PermissionService permissionService = new PermissionService();
         PollAttachmentService pollAttachmentService = new PollAttachmentService();
         PollService pollService = new PollService(pollStore, sessionStore, configService, readyNotificationService);
+        PollUpdateBatchService pollUpdateBatchService = mock(PollUpdateBatchService.class);
 
         PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
                 pollService,
                 permissionService,
-                pollAttachmentService
+                pollUpdateBatchService
         );
         WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, pollAttachmentService);
         PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);

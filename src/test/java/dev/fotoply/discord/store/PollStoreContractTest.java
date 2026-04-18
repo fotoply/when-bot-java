@@ -82,6 +82,33 @@ class PollStoreContractTest {
     }
 
     @Test
+    void pollVoting_persistPollSnapshot_whenVotesMutatedInMemory_flushesDurableState() throws Exception {
+        Path db = tempDir.resolve("snapshot-flush.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20"), null);
+            pollId = poll.getId();
+            assertThat(store.toggleVote(pollId, "2026-04-19", "u1")).isTrue();
+        }
+
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = reloaded.findById(pollId).orElseThrow();
+            assertThat(poll.getSelections().get("2026-04-19")).doesNotContain("u1");
+        }
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            assertThat(store.toggleVote(pollId, "2026-04-19", "u1")).isTrue();
+            store.persistPollSnapshot(pollId);
+        }
+
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = reloaded.findById(pollId).orElseThrow();
+            assertThat(poll.getSelections().get("2026-04-19")).contains("u1");
+        }
+    }
+
+    @Test
     void pollGuards_operations_whenMissingInvalidOrClosed_returnFailureWithoutThrowing() throws Exception {
         Path db = tempDir.resolve("guarded-ops.db");
 
