@@ -9,6 +9,7 @@ import discord4j.core.event.domain.interaction.SelectMenuInteractionEvent;
 import discord4j.core.event.domain.lifecycle.ReadyEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
@@ -28,6 +29,7 @@ public class SlashCommandListener {
     private final PollReconciliationHandler pollReconciliationHandler;
     private final Map<String, SlashCommandHandler> slashHandlersByName;
 
+    @Autowired
     public SlashCommandListener(
             GatewayDiscordClient client,
             PollButtonInteractionHandler pollButtonInteractionHandler,
