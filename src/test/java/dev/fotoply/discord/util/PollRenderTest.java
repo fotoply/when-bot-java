@@ -6,6 +6,7 @@ import discord4j.core.spec.MessageCreateFields;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -138,6 +139,42 @@ class PollRenderTest {
         String content = PollRender.buildContent(poll);
 
         assertThat(content).contains("Votes: <@u1> <@u2>");
+    }
+
+    @Test
+    void listRender_buildContent_whenContentOverLimit_keepsVotesMentionsAndCompactsDates() {
+        List<String> dates = IntStream.rangeClosed(1, 160)
+                .mapToObj(i -> "2026-05-" + String.format("%02d", (i % 28) + 1) + "-" + i)
+                .toList();
+        Poll poll = new Poll("poll1", "channel1", "user1", dates, null, 0L);
+        for (String date : dates) {
+            poll.getSelections().put(date, new LinkedHashSet<>(Set.of("u1", "u2")));
+        }
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+        assertThat(content).contains("Votes: <@u1> <@u2>");
+        assertThat(content).doesNotContain("Votes: 2");
+        assertThat(content).contains("- 2026-05-");
+    }
+
+    @Test
+    void listRender_buildContent_whenTruncating_prioritizesDroppingDateLinesBeforeVotesFooter() {
+        List<String> dates = IntStream.rangeClosed(1, 260)
+                .mapToObj(i -> "2026-06-" + String.format("%02d", (i % 28) + 1) + "-" + i)
+                .toList();
+        Poll poll = new Poll("poll-priority", "channel1", "user1", dates, null, 0L);
+        for (String date : dates) {
+            poll.getSelections().put(date, new LinkedHashSet<>(Set.of("u1", "u2", "u3", "u4")));
+        }
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+        assertThat(content).contains("... (truncated)");
+        assertThat(content).contains("Votes: <@u1> <@u2> <@u3> <@u4>");
+        assertThat(content).doesNotContain("Votes: 4");
     }
 
     @Test

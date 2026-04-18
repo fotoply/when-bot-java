@@ -13,6 +13,8 @@ import java.util.*;
 public final class PollRender {
 
     public static final String GRID_IMAGE_FILENAME = "poll-grid.png";
+    private static final int DISCORD_MESSAGE_LIMIT = 2000;
+    private static final String TRUNCATED_MARKER = "... (truncated)\n";
 
     private PollRender() {
     }
@@ -30,60 +32,112 @@ public final class PollRender {
             return grid.toString();
         }
 
-        StringBuilder builder = new StringBuilder();
-        builder.append(roleMentionPrefix);
-        builder.append("Poll");
-        if (poll.isClosed()) {
-            builder.append(" (closed)");
-        }
-        builder.append('\n');
-
         Set<String> allCurrentVoters = poll.voters();
+        String header = buildHeader(roleMentionPrefix, poll);
+        String votesLine = buildVotesLine(allCurrentVoters);
+        Set<String> noneUsers = poll.getSelections().getOrDefault(Poll.NONE, Set.of());
 
+        List<String> fullDateLines = buildDateLinesFull(poll, allCurrentVoters);
+        if (!noneUsers.isEmpty()) {
+            fullDateLines.add(buildNoneLineWithMentions(noneUsers));
+        }
+        String fullContent = assembleContent(header, fullDateLines, votesLine, false);
+        if (fullContent.length() <= DISCORD_MESSAGE_LIMIT) {
+            return fullContent;
+        }
+
+        List<String> compactDateLines = buildDateLinesCompact(poll);
+        if (!noneUsers.isEmpty()) {
+            compactDateLines.add(buildNoneLineWithCount(noneUsers.size()));
+        }
+        String compactContent = assembleContent(header, compactDateLines, votesLine, false);
+        if (compactContent.length() <= DISCORD_MESSAGE_LIMIT) {
+            return compactContent;
+        }
+
+        int availableForDates = DISCORD_MESSAGE_LIMIT - header.length() - votesLine.length();
+        if (availableForDates < 0) {
+            return overflowFallback(header, votesLine);
+        }
+
+        List<String> reducedDateLines = new ArrayList<>();
+        int usedForDates = 0;
+        for (int i = 0; i < compactDateLines.size(); i++) {
+            String line = compactDateLines.get(i);
+            int remaining = compactDateLines.size() - (i + 1);
+            int reserveForMarker = remaining > 0 ? TRUNCATED_MARKER.length() : 0;
+            if (usedForDates + line.length() + reserveForMarker > availableForDates) {
+                break;
+            }
+            reducedDateLines.add(line);
+            usedForDates += line.length();
+        }
+
+        boolean truncated = reducedDateLines.size() < compactDateLines.size();
+        return assembleContent(header, reducedDateLines, votesLine, truncated);
+    }
+
+    private static String buildHeader(String roleMentionPrefix, Poll poll) {
+        return roleMentionPrefix + "Poll" + (poll.isClosed() ? " (closed)" : "") + '\n';
+    }
+
+    private static String buildVotesLine(Set<String> voters) {
+        return "Votes: " + voters.stream().sorted().map(id -> "<@" + id + ">")
+                .reduce((a, b) -> a + " " + b)
+                .orElse("(none)");
+    }
+
+    private static List<String> buildDateLinesFull(Poll poll, Set<String> allCurrentVoters) {
+        List<String> lines = new ArrayList<>();
         for (String date : poll.getRealDates()) {
             Set<String> voters = poll.getSelections().getOrDefault(date, Set.of());
             boolean all = !allCurrentVoters.isEmpty() && voters.containsAll(allCurrentVoters);
-            builder.append(all ? "⭐ " : "- ")
-                    .append(displayDate(date))
-                    .append(": ")
-                    .append(voters.stream().sorted().map(id -> "<@" + id + ">")
-                            .reduce((a, b) -> a + " " + b).orElse("(none)"))
-                    .append('\n');
+            String mentions = voters.stream().sorted().map(id -> "<@" + id + ">")
+                    .reduce((a, b) -> a + " " + b)
+                    .orElse("(none)");
+            lines.add((all ? "⭐ " : "- ") + displayDate(date) + ": " + mentions + '\n');
         }
+        return lines;
+    }
 
-        Set<String> noneUsers = poll.getSelections().getOrDefault(Poll.NONE, Set.of());
-        if (!noneUsers.isEmpty()) {
-            builder.append("- None of these dates: ")
-                    .append(noneUsers.stream().sorted().map(id -> "<@" + id + ">").reduce((a, b) -> a + " " + b).orElse(""))
-                    .append('\n');
-        }
-
-        builder.append("Votes: ")
-                .append(allCurrentVoters.stream().sorted().map(id -> "<@" + id + ">")
-                        .reduce((a, b) -> a + " " + b).orElse("(none)"));
-
-        String content = builder.toString();
-        if (content.length() <= 2000) {
-            return content;
-        }
-
-        StringBuilder compact = new StringBuilder();
-        compact.append(roleMentionPrefix);
-        compact.append("Poll");
-        if (poll.isClosed()) {
-            compact.append(" (closed)");
-        }
-        compact.append('\n');
+    private static List<String> buildDateLinesCompact(Poll poll) {
+        List<String> lines = new ArrayList<>();
         for (String date : poll.getRealDates()) {
-            compact.append("- ").append(displayDate(date)).append(": ")
-                    .append(poll.getSelections().getOrDefault(date, Set.of()).size())
-                    .append(" votes\n");
+            lines.add("- " + displayDate(date) + ": " + poll.getSelections().getOrDefault(date, Set.of()).size() + " votes\n");
         }
-        compact.append("Votes: ").append(allCurrentVoters.size());
-        if (compact.length() <= 2000) {
-            return compact.toString();
+        return lines;
+    }
+
+    private static String buildNoneLineWithMentions(Set<String> noneUsers) {
+        String mentions = noneUsers.stream().sorted().map(id -> "<@" + id + ">")
+                .reduce((a, b) -> a + " " + b)
+                .orElse("");
+        return "- None of these dates: " + mentions + '\n';
+    }
+
+    private static String buildNoneLineWithCount(int noneVoteCount) {
+        return "- None of these dates: " + noneVoteCount + " votes\n";
+    }
+
+    private static String assembleContent(String header, List<String> dateLines, String votesLine, boolean addTruncationMarker) {
+        StringBuilder out = new StringBuilder(header);
+        dateLines.forEach(out::append);
+        if (addTruncationMarker) {
+            out.append(TRUNCATED_MARKER);
         }
-        return compact.substring(0, 1983) + "... (truncated)";
+        out.append(votesLine);
+        return out.toString();
+    }
+
+    private static String overflowFallback(String header, String votesLine) {
+        String headerAndVotes = header + votesLine;
+        if (headerAndVotes.length() <= DISCORD_MESSAGE_LIMIT) {
+            return headerAndVotes;
+        }
+        if (votesLine.length() <= DISCORD_MESSAGE_LIMIT) {
+            return votesLine;
+        }
+        return votesLine.substring(0, DISCORD_MESSAGE_LIMIT - 3) + "...";
     }
 
     private static String roleMentionPrefix(Poll poll) {

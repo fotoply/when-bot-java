@@ -28,16 +28,36 @@ public class PollAttachmentService {
         if (label == null) {
             return fallback;
         }
-        String cleaned = label.replace("/", "").trim().replaceAll("\\s+", " ");
-        if (cleaned.isEmpty()) {
+        String normalized = label.trim().replaceAll("\\s+", " ");
+        if (normalized.isEmpty()) {
             return fallback;
         }
 
-        String[] words = cleaned.split(" ");
-        String twoWords = words.length <= 2 ? cleaned : words[0] + " " + words[1];
-        String firstFifteen = cleaned.length() <= 15 ? cleaned : cleaned.substring(0, 15).trim();
+        String twoWords = firstTwoWordsIgnoringSlash(normalized);
+        String firstFifteen = normalized.length() <= 15 ? normalized : normalized.substring(0, 15).trim();
 
         return firstFifteen.length() <= twoWords.length() ? firstFifteen : twoWords;
+    }
+
+    private static String firstTwoWordsIgnoringSlash(String value) {
+        String[] tokens = value.split(" ");
+        StringBuilder out = new StringBuilder();
+        int wordCount = 0;
+
+        for (String token : tokens) {
+            if (!out.isEmpty()) {
+                out.append(' ');
+            }
+            out.append(token);
+
+            if (!"/".equals(token)) {
+                wordCount++;
+            }
+            if (wordCount >= 2) {
+                break;
+            }
+        }
+        return out.toString();
     }
 
     public Mono<Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {

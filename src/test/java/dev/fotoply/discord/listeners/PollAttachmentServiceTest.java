@@ -45,7 +45,7 @@ class PollAttachmentServiceTest {
     void normalizeLabel_whenValueContainsSlash_ignoresSlashForCounting() {
         String label = PollAttachmentService.normalizeLabel("Alpha / Beta Gamma", "fallback");
 
-        assertThat(label).isEqualTo("Alpha Beta");
+        assertThat(label).isEqualTo("Alpha / Beta");
     }
 
     @Test
