@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners.slash;
 
+import dev.fotoply.discord.GlobalCommandRegistrar;
 import dev.fotoply.discord.service.ConfigService;
 import dev.fotoply.discord.service.PermissionService;
 import discord4j.common.util.Snowflake;
@@ -18,10 +19,14 @@ public class ConfigCommandHandler implements SlashCommandHandler {
 
     private final ConfigService configService;
     private final PermissionService permissionService;
+    private final GlobalCommandRegistrar globalCommandRegistrar;
 
-    public ConfigCommandHandler(ConfigService configService, PermissionService permissionService) {
+    public ConfigCommandHandler(ConfigService configService,
+                                PermissionService permissionService,
+                                GlobalCommandRegistrar globalCommandRegistrar) {
         this.configService = configService;
         this.permissionService = permissionService;
+        this.globalCommandRegistrar = globalCommandRegistrar;
     }
 
     @Override
@@ -63,10 +68,25 @@ public class ConfigCommandHandler implements SlashCommandHandler {
             case "default-role" -> handleDefaultRoleConfig(event, guildId, channelId, sub.get());
             case "reminders" -> handleRemindersConfig(event, guildId, channelId, sub.get());
             case "ready" -> handleReadyConfig(event, guildId, channelId, sub.get());
+            case "refresh-commands" -> handleRefreshCommands(event);
             default -> event.reply()
                     .withEphemeral(true)
                     .withContent("Unknown config subcommand");
         };
+    }
+
+    private Mono<Void> handleRefreshCommands(ChatInputInteractionEvent event) {
+        try {
+            GlobalCommandRegistrar.RefreshCommandsResult result = globalCommandRegistrar.refreshCommands();
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Commands refreshed (" + result.scope() + "). Deleted: "
+                            + result.deletedCount() + ", synced: " + result.syncedCount() + ".");
+        } catch (Exception e) {
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Failed to refresh commands. Check logs for details.");
+        }
     }
 
     private Mono<Void> handleRemindersConfig(ChatInputInteractionEvent event, String guildId, String channelId,

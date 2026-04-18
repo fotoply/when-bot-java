@@ -1,0 +1,239 @@
+package dev.fotoply.discord.listeners.slash;
+
+import dev.fotoply.discord.GlobalCommandRegistrar;
+import dev.fotoply.discord.service.ConfigService;
+import dev.fotoply.discord.service.PermissionService;
+import discord4j.common.util.Snowflake;
+import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
+import discord4j.core.object.command.ApplicationCommandInteractionOption;
+import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
+import discord4j.core.object.entity.Member;
+import discord4j.rest.util.PermissionSet;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Mono;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ConfigCommandHandlerTest {
+
+    private ConfigService configService;
+    private PermissionService permissionService;
+    private GlobalCommandRegistrar globalCommandRegistrar;
+    private ConfigCommandHandler handler;
+
+    @BeforeEach
+    void setUp() {
+        configService = mock(ConfigService.class);
+        permissionService = mock(PermissionService.class);
+        globalCommandRegistrar = mock(GlobalCommandRegistrar.class);
+        handler = new ConfigCommandHandler(configService, permissionService, globalCommandRegistrar);
+    }
+
+    @Test
+    void handle_whenNonAdmin_repliesWithAdminOnlyError() {
+        ChatInputInteractionEvent event = baseEvent(PermissionSet.none(), Optional.of(Snowflake.of("1")), List.of());
+        when(permissionService.isAdmin(PermissionSet.none())).thenReturn(false);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Admin only command.");
+    }
+
+    @Test
+    void handle_whenGuildMissing_repliesWithGuildOnlyError() {
+        PermissionSet perms = PermissionSet.none();
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.empty(), List.of());
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("This command can only run in a guild channel.");
+    }
+
+    @Test
+    void handle_whenSubcommandMissing_repliesWithMissingSubcommand() {
+        PermissionSet perms = PermissionSet.none();
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of());
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Missing subcommand");
+    }
+
+    @Test
+    void handle_whenUnknownSubcommand_repliesWithUnknownSubcommandError() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption unknown = mock(ApplicationCommandInteractionOption.class);
+        when(unknown.getName()).thenReturn("unexpected");
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(unknown));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Unknown config subcommand");
+    }
+
+    @Test
+    void remindersSubcommand_whenActionShow_repliesWithSummary() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption reminders = mock(ApplicationCommandInteractionOption.class);
+        when(reminders.getName()).thenReturn("reminders");
+        when(reminders.getOption("action")).thenReturn(Optional.empty());
+        when(configService.remindersSummary("1", "2")).thenReturn("summary-value");
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(reminders));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("summary-value");
+    }
+
+    @Test
+    void remindersSubcommand_whenSetValidationFails_repliesWithValidationError() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption reminders = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption actionOption = stringOption("set");
+        ApplicationCommandInteractionOption enabledOption = booleanOption(true);
+        ApplicationCommandInteractionOption intervalOption = longOption(12L);
+        ApplicationCommandInteractionOption startTimeOption = stringOption("08:30");
+        when(reminders.getName()).thenReturn("reminders");
+        when(reminders.getOption("action")).thenReturn(Optional.of(actionOption));
+        when(reminders.getOption("enabled")).thenReturn(Optional.of(enabledOption));
+        when(reminders.getOption("interval_hours")).thenReturn(Optional.of(intervalOption));
+        when(reminders.getOption("start_time")).thenReturn(Optional.of(startTimeOption));
+
+        when(configService.setReminders("1", "2", true, 12L, "08:30", true))
+                .thenReturn("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(reminders));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
+    }
+
+    @Test
+    void readySubcommand_whenSetSucceeds_repliesWithUpdatedMessage() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption ready = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption actionOption = stringOption("set");
+        ApplicationCommandInteractionOption enabledOption = booleanOption(false);
+        ApplicationCommandInteractionOption delayOption = stringOption("5m");
+        when(ready.getName()).thenReturn("ready");
+        when(ready.getOption("action")).thenReturn(Optional.of(actionOption));
+        when(ready.getOption("enabled")).thenReturn(Optional.of(enabledOption));
+        when(ready.getOption("delay")).thenReturn(Optional.of(delayOption));
+        when(configService.setReady("1", "2", false, "5m", true)).thenReturn(null);
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Ready config updated.");
+    }
+
+    @Test
+    void defaultRoleSubcommand_whenSetMissingRole_repliesWithMissingRoleOption() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption defaultRole = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption actionOption = stringOption("set");
+        when(defaultRole.getName()).thenReturn("default-role");
+        when(defaultRole.getOption("action")).thenReturn(Optional.of(actionOption));
+        when(defaultRole.getOption("role")).thenReturn(Optional.empty());
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(defaultRole));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Missing role option.");
+    }
+
+    @Test
+    void refreshCommandsSubcommand_whenRegistrarSucceeds_repliesWithSuccessMessage() throws Exception {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption refresh = mock(ApplicationCommandInteractionOption.class);
+        when(refresh.getName()).thenReturn("refresh-commands");
+        when(globalCommandRegistrar.refreshCommands())
+                .thenReturn(new GlobalCommandRegistrar.RefreshCommandsResult("global", 2, 4));
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(refresh));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(globalCommandRegistrar).refreshCommands();
+        verify(event.reply().withEphemeral(true)).withContent("Commands refreshed (global). Deleted: 2, synced: 4.");
+    }
+
+    @Test
+    void refreshCommandsSubcommand_whenRegistrarFails_repliesWithErrorMessage() throws Exception {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption refresh = mock(ApplicationCommandInteractionOption.class);
+        when(refresh.getName()).thenReturn("refresh-commands");
+        org.mockito.Mockito.doThrow(new RuntimeException("boom")).when(globalCommandRegistrar).refreshCommands();
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(refresh));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Failed to refresh commands. Check logs for details.");
+    }
+
+    private ChatInputInteractionEvent baseEvent(PermissionSet perms,
+                                                Optional<Snowflake> guildId,
+                                                List<ApplicationCommandInteractionOption> options) {
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        Member member = mock(Member.class);
+        when(member.getBasePermissions()).thenReturn(Mono.just(perms));
+
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        when(event.getInteraction().getGuildId()).thenReturn(guildId);
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("2"));
+        when(event.getOptions()).thenReturn(options);
+        return event;
+    }
+
+    private ApplicationCommandInteractionOption stringOption(String value) {
+        ApplicationCommandInteractionOption option = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOptionValue optionValue = mock(ApplicationCommandInteractionOptionValue.class);
+        when(option.getValue()).thenReturn(Optional.of(optionValue));
+        when(optionValue.asString()).thenReturn(value);
+        return option;
+    }
+
+    private ApplicationCommandInteractionOption booleanOption(boolean value) {
+        ApplicationCommandInteractionOption option = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOptionValue optionValue = mock(ApplicationCommandInteractionOptionValue.class);
+        when(option.getValue()).thenReturn(Optional.of(optionValue));
+        when(optionValue.asBoolean()).thenReturn(value);
+        return option;
+    }
+
+    private ApplicationCommandInteractionOption longOption(long value) {
+        ApplicationCommandInteractionOption option = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOptionValue optionValue = mock(ApplicationCommandInteractionOptionValue.class);
+        when(option.getValue()).thenReturn(Optional.of(optionValue));
+        when(optionValue.asLong()).thenReturn(value);
+        return option;
+    }
+}
+
+
+
+
+
+

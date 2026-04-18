@@ -2,6 +2,7 @@ package dev.fotoply.discord;
 
 import discord4j.common.JacksonResources;
 import discord4j.common.util.Snowflake;
+import discord4j.discordjson.json.ApplicationCommandData;
 import discord4j.discordjson.json.ApplicationCommandRequest;
 import discord4j.rest.RestClient;
 import discord4j.rest.service.ApplicationService;
@@ -16,6 +17,9 @@ import org.springframework.stereotype.Component;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Component
 public class GlobalCommandRegistrar implements ApplicationRunner {
@@ -30,6 +34,14 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) throws IOException {
+        syncCommands(false);
+    }
+
+    public RefreshCommandsResult refreshCommands() throws IOException {
+        return syncCommands(true);
+    }
+
+    private RefreshCommandsResult syncCommands(boolean pruneStale) throws IOException {
         JacksonResources mapper = JacksonResources.create();
         PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
 
@@ -37,22 +49,69 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
         for (Resource resource : resolver.getResources("commands/*.json")) {
             commands.add(mapper.getObjectMapper().readValue(resource.getInputStream(), ApplicationCommandRequest.class));
         }
+        Set<String> expectedNames = commands.stream().map(ApplicationCommandRequest::name).collect(Collectors.toSet());
 
         ApplicationService applicationService = client.getApplicationService();
         long appId = client.getApplicationId().block();
         String guildId = resolveGuildId();
 
         if (guildId != null && !guildId.isBlank()) {
-            applicationService.bulkOverwriteGuildApplicationCommand(appId, Snowflake.of(guildId).asLong(), commands)
+            long guildSnowflake = Snowflake.of(guildId).asLong();
+            int deleted = pruneStale ? pruneGuildCommands(applicationService, appId, guildSnowflake, expectedNames) : 0;
+            List<ApplicationCommandData> synced = applicationService.bulkOverwriteGuildApplicationCommand(appId, guildSnowflake, commands)
                     .doOnNext(cmd -> LOGGER.info("Registered guild command {}", cmd.name()))
                     .doOnError(e -> LOGGER.error("Failed guild command registration", e))
-                    .blockLast();
+                    .collectList()
+                    .block();
+            return new RefreshCommandsResult("guild", deleted, synced == null ? 0 : synced.size());
         } else {
-            applicationService.bulkOverwriteGlobalApplicationCommand(appId, commands)
+            int deleted = pruneStale ? pruneGlobalCommands(applicationService, appId, expectedNames) : 0;
+            List<ApplicationCommandData> synced = applicationService.bulkOverwriteGlobalApplicationCommand(appId, commands)
                     .doOnNext(cmd -> LOGGER.info("Registered global command {}", cmd.name()))
                     .doOnError(e -> LOGGER.error("Failed global command registration", e))
-                    .blockLast();
+                    .collectList()
+                    .block();
+            return new RefreshCommandsResult("global", deleted, synced == null ? 0 : synced.size());
         }
+    }
+
+    private int pruneGlobalCommands(ApplicationService applicationService, long appId, Set<String> expectedNames) {
+        Map<String, ApplicationCommandData> discordCommands = applicationService.getGlobalApplicationCommands(appId)
+                .collectMap(ApplicationCommandData::name)
+                .block();
+        if (discordCommands == null) {
+            return 0;
+        }
+
+        return (int) discordCommands.values().stream()
+                .filter(command -> !expectedNames.contains(command.name()))
+                .peek(command -> {
+                    long commandId = command.id().asLong();
+                    applicationService.deleteGlobalApplicationCommand(appId, commandId).block();
+                    LOGGER.info("Deleted stale global command {}", command.name());
+                })
+                .count();
+    }
+
+    private int pruneGuildCommands(ApplicationService applicationService, long appId, long guildId, Set<String> expectedNames) {
+        Map<String, ApplicationCommandData> discordCommands = applicationService.getGuildApplicationCommands(appId, guildId)
+                .collectMap(ApplicationCommandData::name)
+                .block();
+        if (discordCommands == null) {
+            return 0;
+        }
+
+        return (int) discordCommands.values().stream()
+                .filter(command -> !expectedNames.contains(command.name()))
+                .peek(command -> {
+                    long commandId = command.id().asLong();
+                    applicationService.deleteGuildApplicationCommand(appId, guildId, commandId).block();
+                    LOGGER.info("Deleted stale guild command {}", command.name());
+                })
+                .count();
+    }
+
+    public record RefreshCommandsResult(String scope, int deletedCount, int syncedCount) {
     }
 
     String resolveGuildId() {

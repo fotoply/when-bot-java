@@ -12,6 +12,7 @@ import reactor.core.publisher.Mono;
 import java.util.List;
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -27,12 +28,22 @@ class GlobalCommandRegistrarTest {
         ApplicationService appService = mock(ApplicationService.class);
         when(client.getApplicationService()).thenReturn(appService);
         when(client.getApplicationId()).thenReturn(Mono.just(123L));
-        when(appService.bulkOverwriteGlobalApplicationCommand(eq(123L), anyList())).thenReturn(Flux.just(fakeCommand("when")));
+        when(appService.getGlobalApplicationCommands(eq(123L))).thenReturn(Flux.just(
+                fakeCommand("10", "legacy-global"),
+                fakeCommand("11", "config")
+        ));
+        when(appService.deleteGlobalApplicationCommand(eq(123L), eq(10L))).thenReturn(Mono.empty());
+        when(appService.bulkOverwriteGlobalApplicationCommand(eq(123L), anyList())).thenReturn(Flux.just(fakeCommand("21", "when")));
 
         GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, "");
-        registrar.run(mock(ApplicationArguments.class));
+        GlobalCommandRegistrar.RefreshCommandsResult result = registrar.refreshCommands();
 
+        assertEquals("global", result.scope());
+        assertEquals(1, result.deletedCount());
+        assertEquals(1, result.syncedCount());
+        verify(appService).deleteGlobalApplicationCommand(eq(123L), eq(10L));
         verify(appService).bulkOverwriteGlobalApplicationCommand(eq(123L), anyList());
+        verify(appService, never()).deleteGuildApplicationCommand(eq(123L), ArgumentMatchers.anyLong(), ArgumentMatchers.anyLong());
         verify(appService, never()).bulkOverwriteGuildApplicationCommand(eq(123L), ArgumentMatchers.anyLong(), anyList());
     }
 
@@ -44,19 +55,63 @@ class GlobalCommandRegistrarTest {
         when(client.getApplicationId()).thenReturn(Mono.just(123L));
 
         long guildSnowflake = 517400705095434242L;
+        when(appService.getGuildApplicationCommands(eq(123L), eq(guildSnowflake))).thenReturn(Flux.just(
+                fakeCommand("12", "legacy-guild"),
+                fakeCommand("13", "poll")
+        ));
+        when(appService.deleteGuildApplicationCommand(eq(123L), eq(guildSnowflake), eq(12L))).thenReturn(Mono.empty());
         when(appService.bulkOverwriteGuildApplicationCommand(eq(123L), eq(guildSnowflake), anyList()))
-                .thenReturn(Flux.just(fakeCommand("poll")));
+                .thenReturn(Flux.just(fakeCommand("22", "poll")));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, Long.toString(guildSnowflake));
+        GlobalCommandRegistrar.RefreshCommandsResult result = registrar.refreshCommands();
+
+        assertEquals("guild", result.scope());
+        assertEquals(1, result.deletedCount());
+        assertEquals(1, result.syncedCount());
+        verify(appService).deleteGuildApplicationCommand(eq(123L), eq(guildSnowflake), eq(12L));
+        verify(appService).bulkOverwriteGuildApplicationCommand(eq(123L), eq(guildSnowflake), anyList());
+        verify(appService, never()).deleteGlobalApplicationCommand(eq(123L), ArgumentMatchers.anyLong());
+        verify(appService, never()).bulkOverwriteGlobalApplicationCommand(eq(123L), anyList());
+    }
+
+    @Test
+    void startupRun_whenGuildOverrideBlank_doesNotPruneLegacyCommands() throws Exception {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        when(appService.bulkOverwriteGlobalApplicationCommand(eq(123L), anyList())).thenReturn(Flux.just(fakeCommand("31", "config")));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, "");
+        registrar.run(mock(ApplicationArguments.class));
+
+        verify(appService, never()).getGlobalApplicationCommands(eq(123L));
+        verify(appService, never()).deleteGlobalApplicationCommand(eq(123L), ArgumentMatchers.anyLong());
+        verify(appService).bulkOverwriteGlobalApplicationCommand(eq(123L), anyList());
+    }
+
+    @Test
+    void startupRun_whenGuildOverrideSet_doesNotPruneLegacyCommands() throws Exception {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        long guildSnowflake = 517400705095434242L;
+        when(appService.bulkOverwriteGuildApplicationCommand(eq(123L), eq(guildSnowflake), anyList()))
+                .thenReturn(Flux.just(fakeCommand("32", "config")));
 
         GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, Long.toString(guildSnowflake));
         registrar.run(mock(ApplicationArguments.class));
 
+        verify(appService, never()).getGuildApplicationCommands(eq(123L), eq(guildSnowflake));
+        verify(appService, never()).deleteGuildApplicationCommand(eq(123L), eq(guildSnowflake), ArgumentMatchers.anyLong());
         verify(appService).bulkOverwriteGuildApplicationCommand(eq(123L), eq(guildSnowflake), anyList());
-        verify(appService, never()).bulkOverwriteGlobalApplicationCommand(eq(123L), anyList());
     }
 
-    private static ApplicationCommandData fakeCommand(String name) {
+    private static ApplicationCommandData fakeCommand(String id, String name) {
         return ApplicationCommandData.builder()
-                .id("1")
+                .id(id)
                 .applicationId("1")
                 .version("1")
                 .defaultMemberPermissions(Optional.empty())

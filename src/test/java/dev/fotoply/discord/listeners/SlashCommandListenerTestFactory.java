@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners;
 
+import dev.fotoply.discord.GlobalCommandRegistrar;
 import dev.fotoply.discord.listeners.slash.ConfigCommandHandler;
 import dev.fotoply.discord.listeners.slash.PollCommandHandler;
 import dev.fotoply.discord.listeners.slash.RemindCommandHandler;
@@ -47,7 +48,7 @@ final class SlashCommandListenerTestFactory {
                 new WhenCommandHandler(pollService),
                 new PollCommandHandler(pollService, pollAttachmentService),
                 new RemindCommandHandler(reminderService, permissionService),
-                new ConfigCommandHandler(configService, permissionService)
+                new ConfigCommandHandler(configService, permissionService, mock(GlobalCommandRegistrar.class))
         );
 
         return new SlashCommandListener(

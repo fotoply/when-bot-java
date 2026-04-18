@@ -264,6 +264,40 @@ class ReminderServiceFlowTest {
     }
 
     @Test
+    void processPollReminder_whenCurrentSlotIsNull_skipsLastSlotPersistence() {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        Poll poll = new Poll("poll-14b", "1014", "creator", List.of("2026-04-19"), null, 0L);
+        when(client.getChannelById(Snowflake.of("1014")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
+
+        ProbeReminderService service = new ProbeReminderService(client, pollStore,
+                new ReminderService.ReminderConfig("guild-14", true, 12, "06:00", null, "old-slot"),
+                Set.of("u1", "u2"),
+                "sent-14"
+        ) {
+            @Override
+            protected String currentSlot(ReminderConfig config, java.time.Instant now) {
+                return null;
+            }
+        };
+
+        assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
+        verify(pollStore).setChannelConfig(
+                org.mockito.ArgumentMatchers.eq("guild-14"),
+                org.mockito.ArgumentMatchers.eq("1014"),
+                org.mockito.ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SENT),
+                org.mockito.ArgumentMatchers.anyString()
+        );
+        verify(pollStore, never()).setChannelConfig(
+                org.mockito.ArgumentMatchers.eq("guild-14"),
+                org.mockito.ArgumentMatchers.eq("1014"),
+                org.mockito.ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SLOT),
+                org.mockito.ArgumentMatchers.any()
+        );
+    }
+
+    @Test
     void processPollReminder_whenReminderMessagePersistenceFails_continuesAndReturnsOne() throws Exception {
         PollStore pollStore = mock(PollStore.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);

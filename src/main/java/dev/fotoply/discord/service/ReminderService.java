@@ -165,7 +165,10 @@ public class ReminderService {
                                         String nowEpoch = Long.toString(now.toEpochMilli());
                                         pollStore.setChannelConfig(config.guildId(), channelId, ChannelConfigKeys.REMINDERS_LAST_SENT, nowEpoch);
                                         if (config.startTime() != null) {
-                                            pollStore.setChannelConfig(config.guildId(), channelId, ChannelConfigKeys.REMINDERS_LAST_SLOT, currentSlot(config, now));
+                                            String slot = currentSlot(config, now);
+                                            if (slot != null) {
+                                                pollStore.setChannelConfig(config.guildId(), channelId, ChannelConfigKeys.REMINDERS_LAST_SLOT, slot);
+                                            }
                                         }
 
                                         return Mono.just(1);

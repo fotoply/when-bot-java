@@ -111,6 +111,11 @@
           "required": false
         }
       ]
+    },
+    {
+      "name": "refresh-commands",
+      "description": "Force re-sync of registered slash commands",
+      "type": 1
     }
   ]
 }
