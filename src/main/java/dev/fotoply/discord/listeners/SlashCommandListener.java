@@ -57,11 +57,21 @@ public class SlashCommandListener {
                 .collect(Collectors.toUnmodifiableMap(SlashCommandHandler::commandName, Function.identity(), (first, second) -> second));
 
         if (autoSubscribe) {
-            client.on(ChatInputInteractionEvent.class, this::handleSlash).onErrorResume(this::logAndSwallow).subscribe();
-            client.on(SelectMenuInteractionEvent.class, this::handleSelect).onErrorResume(this::logAndSwallow).subscribe();
-            client.on(ButtonInteractionEvent.class, this::handleButton).onErrorResume(this::logAndSwallow).subscribe();
-            client.on(MessageInteractionEvent.class, this::handleMessageContext).onErrorResume(this::logAndSwallow).subscribe();
-            client.on(ReadyEvent.class, this::reconcileOpenPolls).onErrorResume(this::logAndSwallow).subscribe();
+            client.on(ChatInputInteractionEvent.class, this::handleSlash)
+                    .onErrorResume(this::logAndSwallow)
+                    .subscribe();
+            client.on(SelectMenuInteractionEvent.class, this::handleSelect)
+                    .onErrorResume(this::logAndSwallow)
+                    .subscribe();
+            client.on(ButtonInteractionEvent.class, this::handleButton)
+                    .onErrorResume(this::logAndSwallow)
+                    .subscribe();
+            client.on(MessageInteractionEvent.class, this::handleMessageContext)
+                    .onErrorResume(this::logAndSwallow)
+                    .subscribe();
+            client.on(ReadyEvent.class, this::reconcileOpenPolls)
+                    .onErrorResume(this::logAndSwallow)
+                    .subscribe();
         }
     }
 

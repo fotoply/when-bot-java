@@ -39,20 +39,26 @@ public class PollCommandHandler implements SlashCommandHandler {
     public Mono<Void> handle(ChatInputInteractionEvent event) {
         Optional<ApplicationCommandInteractionOption> sub = event.getOptions().stream().findFirst();
         if (sub.isEmpty()) {
-            return event.reply().withEphemeral(true).withContent("Missing subcommand");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Missing subcommand");
         }
 
         return switch (sub.get().getName()) {
             case "list" -> handleList(event);
             case "repost" -> handleRepost(event, sub.get());
-            default -> event.reply().withEphemeral(true).withContent("Unknown poll subcommand");
+            default -> event.reply()
+                    .withEphemeral(true)
+                    .withContent("Unknown poll subcommand");
         };
     }
 
     private Mono<Void> handleList(ChatInputInteractionEvent event) {
         List<Poll> open = pollService.listOpenPolls();
         if (open.isEmpty()) {
-            return event.reply().withEphemeral(true).withContent("No open polls.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("No open polls.");
         }
 
         StringBuilder builder = new StringBuilder("Open polls:\n");
@@ -63,7 +69,9 @@ public class PollCommandHandler implements SlashCommandHandler {
                     .append(poll.getChannelId())
                     .append(">\n");
         }
-        return event.reply().withEphemeral(true).withContent(builder.toString());
+        return event.reply()
+                .withEphemeral(true)
+                .withContent(builder.toString());
     }
 
     private Mono<Void> handleRepost(ChatInputInteractionEvent event, ApplicationCommandInteractionOption subcommand) {
@@ -74,13 +82,17 @@ public class PollCommandHandler implements SlashCommandHandler {
 
         Optional<Poll> maybePoll = pollService.findPoll(pollId);
         if (maybePoll.isEmpty()) {
-            return event.reply().withEphemeral(true).withContent("Unknown poll id");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Unknown poll id");
         }
 
         Poll poll = maybePoll.get();
         String requester = event.getInteraction().getUser().getId().asString();
         if (!poll.getCreatorId().equals(requester)) {
-            return event.reply().withEphemeral(true).withContent("Only the poll creator can repost.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Only the poll creator can repost.");
         }
 
         Mono<MessageChannel> targetChannelMono = subcommand.getOption("channel")
@@ -90,7 +102,9 @@ public class PollCommandHandler implements SlashCommandHandler {
 
         return targetChannelMono
                 .flatMap(channel -> repostToChannel(event, poll, channel))
-                .switchIfEmpty(event.reply().withEphemeral(true).withContent("Destination must be a text-sendable channel."));
+                .switchIfEmpty(event.reply()
+                        .withEphemeral(true)
+                        .withContent("Destination must be a text-sendable channel."));
     }
 
     private Mono<Void> repostToChannel(ChatInputInteractionEvent event, Poll poll, MessageChannel channel) {
@@ -120,7 +134,9 @@ public class PollCommandHandler implements SlashCommandHandler {
                         } catch (Exception e) {
                             return Mono.error(e);
                         }
-                        return event.reply().withEphemeral(true).withContent("Poll reposted.");
+                        return event.reply()
+                                .withEphemeral(true)
+                                .withContent("Poll reposted.");
                     });
                 });
     }

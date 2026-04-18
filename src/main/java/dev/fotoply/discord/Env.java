@@ -8,12 +8,11 @@ import java.util.Map;
 import java.util.Properties;
 
 public final class Env {
-    private Env() {
-    }
-
     private static final Path DEFAULT_DOT_ENV_PATH = Path.of(".env").toAbsolutePath().normalize();
     private static volatile Path dotEnvPath = DEFAULT_DOT_ENV_PATH;
     private static volatile Map<String, String> dotEnvCache;
+    private Env() {
+    }
 
     public static String require(String key) {
         String value = lookup(key);

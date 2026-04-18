@@ -46,7 +46,9 @@ public class PollButtonInteractionHandler {
     private Mono<Void> onToggle(ButtonInteractionEvent event, String customId) {
         String[] parts = customId.split(":", 4);
         if (parts.length != 4) {
-            return event.reply().withEphemeral(true).withContent("Invalid vote action.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Invalid vote action.");
         }
 
         String pollId = parts[2];
@@ -55,10 +57,14 @@ public class PollButtonInteractionHandler {
 
         try {
             if (!pollService.toggleDateVote(pollId, date, userId)) {
-                return event.reply().withEphemeral(true).withContent("Vote rejected. Poll may be closed or date invalid.");
+                return event.reply()
+                        .withEphemeral(true)
+                        .withContent("Vote rejected. Poll may be closed or date invalid.");
             }
         } catch (Exception e) {
-            return event.reply().withEphemeral(true).withContent("Vote failed: " + e.getMessage());
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Vote failed: " + e.getMessage());
         }
 
         return refreshPollMessage(event, pollId)
@@ -71,10 +77,14 @@ public class PollButtonInteractionHandler {
 
         try {
             if (!pollService.toggleAllVotes(pollId, userId)) {
-                return event.reply().withEphemeral(true).withContent("Toggle all rejected. Poll may be closed or missing.");
+                return event.reply()
+                        .withEphemeral(true)
+                        .withContent("Toggle all rejected. Poll may be closed or missing.");
             }
         } catch (Exception e) {
-            return event.reply().withEphemeral(true).withContent("Toggle all failed: " + e.getMessage());
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Toggle all failed: " + e.getMessage());
         }
 
         return refreshPollMessage(event, pollId)
@@ -85,14 +95,18 @@ public class PollButtonInteractionHandler {
         String pollId = customId.substring(InteractionIds.VIEW_PREFIX.length());
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null || poll.isClosed()) {
-            return event.reply().withEphemeral(true).withContent("Cannot toggle view for this poll.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Cannot toggle view for this poll.");
         }
 
         Poll.ViewMode next = poll.getViewMode() == Poll.ViewMode.LIST ? Poll.ViewMode.GRID : Poll.ViewMode.LIST;
         try {
             pollService.setPollViewMode(pollId, next);
         } catch (Exception e) {
-            return event.reply().withEphemeral(true).withContent("Failed to update view mode.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Failed to update view mode.");
         }
 
         return refreshPollMessage(event, pollId);
@@ -102,7 +116,9 @@ public class PollButtonInteractionHandler {
         String pollId = customId.substring(InteractionIds.CLOSE_PREFIX.length());
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null) {
-            return event.reply().withEphemeral(true).withContent("Poll not found.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Poll not found.");
         }
 
         String userId = event.getInteraction().getUser().getId().asString();
@@ -116,16 +132,22 @@ public class PollButtonInteractionHandler {
                                                   String userId, PermissionSet perms) {
         boolean isAdmin = permissionService.isAdmin(perms);
         if (!permissionService.canManagePoll(poll, userId, isAdmin)) {
-            return event.reply().withEphemeral(true).withContent("Only poll creator or admin can close this poll.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Only poll creator or admin can close this poll.");
         }
 
         try {
             if (!pollService.closePollIfOpen(pollId)) {
-                return event.reply().withEphemeral(true).withContent("Poll is already closed.");
+                return event.reply()
+                        .withEphemeral(true)
+                        .withContent("Poll is already closed.");
             }
             pollService.cancelReadyNotification(pollId);
         } catch (Exception e) {
-            return event.reply().withEphemeral(true).withContent("Close failed.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Close failed.");
         }
 
         return refreshPollMessage(event, pollId);
@@ -134,12 +156,16 @@ public class PollButtonInteractionHandler {
     private Mono<Void> refreshPollMessage(ButtonInteractionEvent event, String pollId) {
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null) {
-            return event.reply().withEphemeral(true).withContent("Poll not found.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Poll not found.");
         }
 
         var message = event.getInteraction().getMessage().orElse(null);
         if (message == null) {
-            return event.reply().withEphemeral(true).withContent("Could not resolve poll message.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Could not resolve poll message.");
         }
 
         return pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
@@ -154,7 +180,9 @@ public class PollButtonInteractionHandler {
 
                     return editMono.then(event.deferEdit());
                 })
-                .onErrorResume(_ -> event.reply().withEphemeral(true).withContent("Failed to refresh poll message."));
+                .onErrorResume(_ -> event.reply()
+                        .withEphemeral(true)
+                        .withContent("Failed to refresh poll message."));
     }
 }
 

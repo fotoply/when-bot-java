@@ -45,7 +45,9 @@ public class WhenSelectInteractionHandler {
         var session = pollService.getOrCreateWhenSession(userId);
 
         if (event.getValues().isEmpty()) {
-            return event.reply().withEphemeral(true).withContent("No selection received.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("No selection received.");
         }
 
         String selected = event.getValues().getFirst();
@@ -69,11 +71,15 @@ public class WhenSelectInteractionHandler {
                     .withMaxValues(1)
                     .withPlaceholder("Choose last date");
 
-            return event.edit().withContent("Select a date range").withComponents(List.of(ActionRow.of(first), ActionRow.of(last)));
+            return event.edit()
+                    .withContent("Select a date range")
+                    .withComponents(List.of(ActionRow.of(first), ActionRow.of(last)));
         }
 
         if (!pollService.isIsoDate(selected)) {
-            return event.reply().withEphemeral(true).withContent("Invalid first date.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Invalid first date.");
         }
 
         session.setFirstDate(selected);
@@ -97,29 +103,39 @@ public class WhenSelectInteractionHandler {
                 .withMaxValues(1)
                 .disabled(false);
 
-        return event.edit().withContent("Select a date range").withComponents(List.of(ActionRow.of(first), ActionRow.of(last)));
+        return event.edit()
+                .withContent("Select a date range")
+                .withComponents(List.of(ActionRow.of(first), ActionRow.of(last)));
     }
 
     private Mono<Void> onWhenLastSelect(SelectMenuInteractionEvent event) {
         String userId = event.getInteraction().getUser().getId().asString();
         var session = pollService.findWhenSession(userId);
         if (session == null || session.getFirstDate() == null) {
-            return event.reply().withEphemeral(true).withContent("Select first date before selecting last date.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Select first date before selecting last date.");
         }
 
         if (event.getValues().isEmpty()) {
-            return event.reply().withEphemeral(true).withContent("No selection received.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("No selection received.");
         }
 
         String first = session.getFirstDate();
         String last = event.getValues().getFirst();
         if (!pollService.isIsoDate(last) || last.compareTo(first) < 0) {
-            return event.reply().withEphemeral(true).withContent("Last date must be on or after first date.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Last date must be on or after first date.");
         }
 
         List<String> range = pollService.buildDateRangeInclusive(first, last);
         if (range.isEmpty() || range.size() > 20) {
-            return event.reply().withEphemeral(true).withContent("Range must be 1-20 days inclusive.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Range must be 1-20 days inclusive.");
         }
 
         return event.deferEdit()

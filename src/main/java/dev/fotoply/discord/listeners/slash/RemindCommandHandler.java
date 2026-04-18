@@ -36,12 +36,16 @@ public class RemindCommandHandler implements SlashCommandHandler {
 
     private Mono<Void> handleForPermissions(ChatInputInteractionEvent event, PermissionSet perms) {
         if (!permissionService.isAdmin(perms)) {
-            return event.reply().withEphemeral(true).withContent("Admin only command.");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Admin only command.");
         }
 
         Optional<ApplicationCommandInteractionOption> sub = event.getOptions().stream().findFirst();
         if (sub.isEmpty() || !"now".equals(sub.get().getName())) {
-            return event.reply().withEphemeral(true).withContent("Unknown remind subcommand");
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Unknown remind subcommand");
         }
 
         String channelId = event.getInteraction().getChannelId().asString();
