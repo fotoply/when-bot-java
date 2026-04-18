@@ -23,37 +23,33 @@ public class SlashCommandListener {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(SlashCommandListener.class);
 
-    private final PollButtonInteractionHandler pollButtonInteractionHandler;
+    private final PollInteractionHandler pollInteractionHandler;
     private final WhenSelectInteractionHandler whenSelectInteractionHandler;
-    private final PollMessageContextHandler pollMessageContextHandler;
     private final PollReconciliationHandler pollReconciliationHandler;
     private final Map<String, SlashCommandHandler> slashHandlersByName;
 
     @Autowired
     public SlashCommandListener(
             GatewayDiscordClient client,
-            PollButtonInteractionHandler pollButtonInteractionHandler,
+            PollInteractionHandler pollInteractionHandler,
             WhenSelectInteractionHandler whenSelectInteractionHandler,
-            PollMessageContextHandler pollMessageContextHandler,
             PollReconciliationHandler pollReconciliationHandler,
             List<SlashCommandHandler> slashCommandHandlers
     ) {
-        this(client, pollButtonInteractionHandler, whenSelectInteractionHandler, pollMessageContextHandler, pollReconciliationHandler, slashCommandHandlers, true);
+        this(client, pollInteractionHandler, whenSelectInteractionHandler, pollReconciliationHandler, slashCommandHandlers, true);
     }
 
 
     SlashCommandListener(
             GatewayDiscordClient client,
-            PollButtonInteractionHandler pollButtonInteractionHandler,
+            PollInteractionHandler pollInteractionHandler,
             WhenSelectInteractionHandler whenSelectInteractionHandler,
-            PollMessageContextHandler pollMessageContextHandler,
             PollReconciliationHandler pollReconciliationHandler,
             List<SlashCommandHandler> slashCommandHandlers,
             boolean autoSubscribe
     ) {
-        this.pollButtonInteractionHandler = pollButtonInteractionHandler;
+        this.pollInteractionHandler = pollInteractionHandler;
         this.whenSelectInteractionHandler = whenSelectInteractionHandler;
-        this.pollMessageContextHandler = pollMessageContextHandler;
         this.pollReconciliationHandler = pollReconciliationHandler;
         this.slashHandlersByName = slashCommandHandlers.stream()
                 .collect(Collectors.toUnmodifiableMap(SlashCommandHandler::commandName, Function.identity(), (first, second) -> second));
@@ -95,11 +91,11 @@ public class SlashCommandListener {
     }
 
     Mono<Void> handleButton(ButtonInteractionEvent event) {
-        return pollButtonInteractionHandler.handleButton(event);
+        return pollInteractionHandler.handleButton(event);
     }
 
     Mono<Void> handleMessageContext(MessageInteractionEvent event) {
-        return pollMessageContextHandler.handleMessageContext(event);
+        return pollInteractionHandler.handleMessageContext(event);
     }
 
     private Mono<Void> reconcileOpenPolls(ReadyEvent event) {

@@ -152,7 +152,6 @@ public class PollStore implements AutoCloseable {
                             roleIds = new LinkedHashSet<>(parsed);
                         }
                     } catch (Exception _) {
-                        roleIds = null;
                     }
                 }
 
@@ -199,9 +198,7 @@ public class PollStore implements AutoCloseable {
             insert.executeUpdate();
         }
 
-        try (PreparedStatement insertDate = connection.prepareStatement("INSERT INTO poll_dates(poll_id, date) VALUES (?, ?)");
-             PreparedStatement insertVotes = connection.prepareStatement("INSERT OR IGNORE INTO poll_votes(poll_id, date, user_id) VALUES (?, ?, ?)");
-             Statement _ = connection.createStatement()) {
+        try (PreparedStatement insertDate = connection.prepareStatement("INSERT INTO poll_dates(poll_id, date) VALUES (?, ?)")) {
             for (String date : poll.getDates()) {
                 insertDate.setString(1, poll.getId());
                 insertDate.setString(2, date);
@@ -247,41 +244,20 @@ public class PollStore implements AutoCloseable {
             if (Poll.NONE.equals(date)) {
                 for (String d : poll.getRealDates()) {
                     poll.getSelections().get(d).remove(userId);
-                    try (PreparedStatement delete = connection.prepareStatement("DELETE FROM poll_votes WHERE poll_id = ? AND date = ? AND user_id = ?")) {
-                        delete.setString(1, pollId);
-                        delete.setString(2, d);
-                        delete.setString(3, userId);
-                        delete.executeUpdate();
-                    }
+                    deleteVoteRow(pollId, d, userId);
                 }
             } else {
                 poll.getSelections().get(Poll.NONE).remove(userId);
-                try (PreparedStatement deleteNone = connection.prepareStatement("DELETE FROM poll_votes WHERE poll_id = ? AND date = ? AND user_id = ?")) {
-                    deleteNone.setString(1, pollId);
-                    deleteNone.setString(2, Poll.NONE);
-                    deleteNone.setString(3, userId);
-                    deleteNone.executeUpdate();
-                }
+                deleteVoteRow(pollId, Poll.NONE, userId);
             }
 
-            try (PreparedStatement insert = connection.prepareStatement("INSERT OR IGNORE INTO poll_votes(poll_id, date, user_id) VALUES (?, ?, ?)")) {
-                insert.setString(1, pollId);
-                insert.setString(2, date);
-                insert.setString(3, userId);
-                insert.executeUpdate();
-            }
+            insertVoteRow(pollId, date, userId);
         } else {
             selected.remove(userId);
-            try (PreparedStatement delete = connection.prepareStatement("DELETE FROM poll_votes WHERE poll_id = ? AND date = ? AND user_id = ?")) {
-                delete.setString(1, pollId);
-                delete.setString(2, date);
-                delete.setString(3, userId);
-                delete.executeUpdate();
-            }
+            deleteVoteRow(pollId, date, userId);
         }
 
-        poll.setReadyNotifiedAt(null);
-        setReadyNotifiedAt(pollId, null);
+        clearReadyNotificationState(pollId);
         return true;
     }
 
@@ -297,36 +273,42 @@ public class PollStore implements AutoCloseable {
         for (String date : realDates) {
             if (allSelected) {
                 poll.getSelections().get(date).remove(userId);
-                try (PreparedStatement delete = connection.prepareStatement("DELETE FROM poll_votes WHERE poll_id = ? AND date = ? AND user_id = ?")) {
-                    delete.setString(1, pollId);
-                    delete.setString(2, date);
-                    delete.setString(3, userId);
-                    delete.executeUpdate();
-                }
+                deleteVoteRow(pollId, date, userId);
             } else {
                 poll.getSelections().get(date).add(userId);
-                try (PreparedStatement insert = connection.prepareStatement("INSERT OR IGNORE INTO poll_votes(poll_id, date, user_id) VALUES (?, ?, ?)")) {
-                    insert.setString(1, pollId);
-                    insert.setString(2, date);
-                    insert.setString(3, userId);
-                    insert.executeUpdate();
-                }
+                insertVoteRow(pollId, date, userId);
             }
         }
 
         if (!allSelected) {
             poll.getSelections().get(Poll.NONE).remove(userId);
-            try (PreparedStatement deleteNone = connection.prepareStatement("DELETE FROM poll_votes WHERE poll_id = ? AND date = ? AND user_id = ?")) {
-                deleteNone.setString(1, pollId);
-                deleteNone.setString(2, Poll.NONE);
-                deleteNone.setString(3, userId);
-                deleteNone.executeUpdate();
-            }
+            deleteVoteRow(pollId, Poll.NONE, userId);
         }
 
-        poll.setReadyNotifiedAt(null);
-        setReadyNotifiedAt(pollId, null);
+        clearReadyNotificationState(pollId);
         return true;
+    }
+
+    private void insertVoteRow(String pollId, String date, String userId) throws Exception {
+        try (PreparedStatement insert = connection.prepareStatement("INSERT OR IGNORE INTO poll_votes(poll_id, date, user_id) VALUES (?, ?, ?)")) {
+            insert.setString(1, pollId);
+            insert.setString(2, date);
+            insert.setString(3, userId);
+            insert.executeUpdate();
+        }
+    }
+
+    private void deleteVoteRow(String pollId, String date, String userId) throws Exception {
+        try (PreparedStatement delete = connection.prepareStatement("DELETE FROM poll_votes WHERE poll_id = ? AND date = ? AND user_id = ?")) {
+            delete.setString(1, pollId);
+            delete.setString(2, date);
+            delete.setString(3, userId);
+            delete.executeUpdate();
+        }
+    }
+
+    private void clearReadyNotificationState(String pollId) throws Exception {
+        setReadyNotifiedAt(pollId, null);
     }
 
     public synchronized void setMessageAndChannel(String pollId, String channelId, String messageId) throws Exception {

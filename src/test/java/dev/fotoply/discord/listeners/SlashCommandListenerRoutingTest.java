@@ -17,16 +17,14 @@ import static org.mockito.Mockito.when;
 
 class SlashCommandListenerRoutingTest {
 
-    private PollButtonInteractionHandler pollButtonInteractionHandler;
+    private PollInteractionHandler pollInteractionHandler;
     private WhenSelectInteractionHandler whenSelectInteractionHandler;
-    private PollMessageContextHandler pollMessageContextHandler;
     private PollReconciliationHandler pollReconciliationHandler;
 
     @BeforeEach
     void setUp() {
-        pollButtonInteractionHandler = mock(PollButtonInteractionHandler.class);
+        pollInteractionHandler = mock(PollInteractionHandler.class);
         whenSelectInteractionHandler = mock(WhenSelectInteractionHandler.class);
-        pollMessageContextHandler = mock(PollMessageContextHandler.class);
         pollReconciliationHandler = mock(PollReconciliationHandler.class);
     }
 
@@ -41,9 +39,8 @@ class SlashCommandListenerRoutingTest {
 
         SlashCommandListener listener = new SlashCommandListener(
                 mock(GatewayDiscordClient.class),
-                pollButtonInteractionHandler,
+                pollInteractionHandler,
                 whenSelectInteractionHandler,
-                pollMessageContextHandler,
                 pollReconciliationHandler,
                 List.of(handler),
                 false
@@ -64,9 +61,8 @@ class SlashCommandListenerRoutingTest {
 
         SlashCommandListener listener = new SlashCommandListener(
                 mock(GatewayDiscordClient.class),
-                pollButtonInteractionHandler,
+                pollInteractionHandler,
                 whenSelectInteractionHandler,
-                pollMessageContextHandler,
                 pollReconciliationHandler,
                 List.of(handler),
                 false
@@ -83,13 +79,12 @@ class SlashCommandListenerRoutingTest {
         when(handler.commandName()).thenReturn("ping");
 
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class);
-        when(pollButtonInteractionHandler.handleButton(event)).thenReturn(Mono.empty());
+        when(pollInteractionHandler.handleButton(event)).thenReturn(Mono.empty());
 
         SlashCommandListener listener = new SlashCommandListener(
                 mock(GatewayDiscordClient.class),
-                pollButtonInteractionHandler,
+                pollInteractionHandler,
                 whenSelectInteractionHandler,
-                pollMessageContextHandler,
                 pollReconciliationHandler,
                 List.of(handler),
                 false
@@ -97,7 +92,7 @@ class SlashCommandListenerRoutingTest {
 
         listener.handleButton(event).block();
 
-        verify(pollButtonInteractionHandler).handleButton(event);
+        verify(pollInteractionHandler).handleButton(event);
     }
 }
 

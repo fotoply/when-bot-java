@@ -5,22 +5,27 @@ import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.PollService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.util.PollRender;
+import discord4j.common.util.Snowflake;
+import discord4j.core.GatewayDiscordClient;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
+import discord4j.core.event.domain.interaction.MessageInteractionEvent;
+import discord4j.core.object.entity.Message;
 import discord4j.rest.util.PermissionSet;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Optional;
 
 @Component
-public class PollButtonInteractionHandler {
+public class PollInteractionHandler {
 
     private final PollService pollService;
     private final PermissionService permissionService;
     private final PollAttachmentService pollAttachmentService;
 
-    public PollButtonInteractionHandler(PollService pollService, PermissionService permissionService,
-                                        PollAttachmentService pollAttachmentService) {
+    public PollInteractionHandler(PollService pollService, PermissionService permissionService,
+                                  PollAttachmentService pollAttachmentService) {
         this.pollService = pollService;
         this.permissionService = permissionService;
         this.pollAttachmentService = pollAttachmentService;
@@ -41,6 +46,17 @@ public class PollButtonInteractionHandler {
             return onClose(event, customId);
         }
         return Mono.empty();
+    }
+
+    public Mono<Void> handleMessageContext(MessageInteractionEvent event) {
+        if (!"Reopen poll".equals(event.getCommandName())) {
+            return Mono.empty();
+        }
+
+        return event.getInteraction().getMember()
+                .map(member -> member.getBasePermissions())
+                .orElse(Mono.just(PermissionSet.none()))
+                .flatMap(perms -> handleMessageContextForPermissions(event, perms));
     }
 
     private Mono<Void> onToggle(ButtonInteractionEvent event, String customId) {
@@ -128,6 +144,43 @@ public class PollButtonInteractionHandler {
                 .flatMap(perms -> handleCloseWithPermissions(event, poll, pollId, userId, perms));
     }
 
+    private Mono<Void> handleMessageContextForPermissions(MessageInteractionEvent event, PermissionSet perms) {
+        if (!permissionService.isAdmin(perms)) {
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Only admins can reopen polls.");
+        }
+
+        Message target = event.getResolvedMessage();
+        Poll poll = pollService.findPollByMessage(target.getId().asString()).orElse(null);
+        if (poll == null) {
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Selected message is not a poll.");
+        }
+        if (!poll.isClosed()) {
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Poll is already open.");
+        }
+
+        try {
+            pollService.reopenPollById(poll.getId());
+            pollService.recordPollActivity(poll.getId());
+        } catch (Exception e) {
+            return event.reply()
+                    .withEphemeral(true)
+                    .withContent("Failed to reopen poll.");
+        }
+
+        return refreshPollMessage(poll, target, event.getInteraction().getGuildId(), event.getClient())
+                .then(event.reply()
+                        .withEphemeral(true)
+                        .withContent("Poll reopened."))
+                .onErrorResume(_ -> event.reply().withEphemeral(true)
+                        .withContent("Poll reopened but original message could not be edited."));
+    }
+
     private Mono<Void> handleCloseWithPermissions(ButtonInteractionEvent event, Poll poll, String pollId,
                                                   String userId, PermissionSet perms) {
         boolean isAdmin = permissionService.isAdmin(perms);
@@ -168,7 +221,16 @@ public class PollButtonInteractionHandler {
                     .withContent("Could not resolve poll message.");
         }
 
-        return pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
+        return refreshPollMessage(poll, message, event.getInteraction().getGuildId(), event.getClient())
+                .then(event.deferEdit())
+                .onErrorResume(_ -> event.reply()
+                        .withEphemeral(true)
+                        .withContent("Failed to refresh poll message."));
+    }
+
+    private Mono<Void> refreshPollMessage(Poll poll, Message message, Optional<Snowflake> guildId,
+                                          GatewayDiscordClient client) {
+        return pollAttachmentService.buildGridImageFile(poll, guildId, client)
                 .flatMap(gridImage -> {
                     var editMono = message.edit()
                             .withContentOrNull(PollRender.buildContent(poll))
@@ -177,12 +239,9 @@ public class PollButtonInteractionHandler {
                     if (gridImage.isPresent()) {
                         editMono = editMono.withFiles(gridImage.get());
                     }
-
-                    return editMono.then(event.deferEdit());
-                })
-                .onErrorResume(_ -> event.reply()
-                        .withEphemeral(true)
-                        .withContent("Failed to refresh poll message."));
+                    return editMono.then();
+                });
     }
 }
+
 

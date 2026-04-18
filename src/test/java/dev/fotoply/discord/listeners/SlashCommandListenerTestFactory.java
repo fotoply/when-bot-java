@@ -35,13 +35,12 @@ final class SlashCommandListenerTestFactory {
         PollAttachmentService pollAttachmentService = new PollAttachmentService();
         PollService pollService = new PollService(pollStore, sessionStore, configService, readyNotificationService);
 
-        PollButtonInteractionHandler pollButtonInteractionHandler = new PollButtonInteractionHandler(
+        PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
                 pollService,
                 permissionService,
                 pollAttachmentService
         );
         WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, pollAttachmentService);
-        PollMessageContextHandler pollMessageContextHandler = new PollMessageContextHandler(pollService, permissionService, pollAttachmentService);
         PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);
 
         List<SlashCommandHandler> slashHandlers = List.of(
@@ -53,9 +52,8 @@ final class SlashCommandListenerTestFactory {
 
         return new SlashCommandListener(
                 mock(GatewayDiscordClient.class),
-                pollButtonInteractionHandler,
+                pollInteractionHandler,
                 whenSelectInteractionHandler,
-                pollMessageContextHandler,
                 pollReconciliationHandler,
                 slashHandlers,
                 false
