@@ -17,6 +17,7 @@ public class Poll {
     private String reminderMessageId;
     private Set<String> roleIds;
     private Long readyNotifiedAt;
+
     public Poll(String id, String channelId, String creatorId, List<String> dates, Set<String> roleIds, long createdAt) {
         this.id = id;
         this.channelId = channelId;

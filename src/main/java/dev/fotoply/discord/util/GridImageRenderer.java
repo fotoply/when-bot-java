@@ -29,9 +29,6 @@ public final class GridImageRenderer {
     private static final float HEADER_CELL_FONT_SIZE = Math.max(11f, scale(11));
     private static final DateTimeFormatter HEADER_DATE = DateTimeFormatter.ofPattern("dd/MM", Locale.ENGLISH);
 
-    public record RowProfile(String userId, String label, byte[] avatarBytes) {
-    }
-
     private GridImageRenderer() {
     }
 
@@ -246,6 +243,9 @@ public final class GridImageRenderer {
 
     private static int scale(int value) {
         return Math.max(1, (int) Math.round(value * RENDER_SCALE));
+    }
+
+    public record RowProfile(String userId, String label, byte[] avatarBytes) {
     }
 }
 

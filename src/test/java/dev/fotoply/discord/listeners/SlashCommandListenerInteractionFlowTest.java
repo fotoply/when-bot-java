@@ -4,7 +4,6 @@ import dev.fotoply.discord.service.ReadyNotificationService;
 import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
-import discord4j.core.GatewayDiscordClient;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
 import discord4j.rest.util.Permission;
 import discord4j.rest.util.PermissionSet;
@@ -32,13 +31,11 @@ class SlashCommandListenerInteractionFlowTest {
         pollStore = mock(PollStore.class);
         reminderService = mock(ReminderService.class);
         readyNotificationService = mock(ReadyNotificationService.class);
-        listener = new SlashCommandListener(
-                mock(GatewayDiscordClient.class),
+        listener = SlashCommandListenerTestFactory.create(
                 pollStore,
                 new dev.fotoply.discord.store.SessionStore(),
                 reminderService,
-                readyNotificationService,
-                false
+                readyNotificationService
         );
     }
 

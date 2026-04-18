@@ -8,11 +8,7 @@ import discord4j.core.object.component.TopLevelMessageComponent;
 import discord4j.core.spec.MessageCreateFields;
 
 import java.io.ByteArrayInputStream;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Optional;
-import java.util.Set;
+import java.util.*;
 
 public final class PollRender {
 

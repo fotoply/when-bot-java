@@ -1,0 +1,57 @@
+package dev.fotoply.discord.listeners;
+
+import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.store.Poll;
+import discord4j.common.util.Snowflake;
+import discord4j.core.event.domain.lifecycle.ReadyEvent;
+import discord4j.core.object.entity.channel.GuildMessageChannel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
+
+@Component
+public class PollReconciliationHandler {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(PollReconciliationHandler.class);
+
+    private final PollService pollService;
+
+    public PollReconciliationHandler(PollService pollService) {
+        this.pollService = pollService;
+    }
+
+    public Mono<Void> reconcileOpenPolls(ReadyEvent event) {
+        return Mono.fromRunnable(() -> {
+            for (Poll poll : pollService.listOpenPolls()) {
+                if (poll.getMessageId() == null || poll.getMessageId().isBlank()) {
+                    try {
+                        pollService.closePollIfOpen(poll.getId());
+                    } catch (Exception e) {
+                        LOGGER.warn("Failed to auto-close poll without message id {}", poll.getId(), e);
+                    }
+                    continue;
+                }
+
+                event.getClient().getChannelById(Snowflake.of(poll.getChannelId()))
+                        .ofType(GuildMessageChannel.class)
+                        .flatMap(channel -> channel.getMessageById(Snowflake.of(poll.getMessageId())))
+                        .onErrorResume(fetchError -> {
+                            String message = fetchError.getMessage() == null ? "" : fetchError.getMessage();
+                            if (message.contains("Unknown Channel") || message.contains("Unknown Message")) {
+                                try {
+                                    pollService.closePollIfOpen(poll.getId());
+                                } catch (Exception e) {
+                                    LOGGER.warn("Failed to close stale poll {}", poll.getId(), e);
+                                }
+                            } else {
+                                LOGGER.warn("Non-fatal reconciliation error for poll {}", poll.getId(), fetchError);
+                            }
+                            return Mono.empty();
+                        })
+                        .subscribe();
+            }
+        });
+    }
+}
+

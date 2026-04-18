@@ -7,7 +7,6 @@ import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
 import dev.fotoply.discord.store.SessionStore;
 import discord4j.common.util.Snowflake;
-import discord4j.core.GatewayDiscordClient;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
 import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
 import discord4j.core.event.domain.interaction.MessageInteractionEvent;
@@ -374,13 +373,11 @@ class SlashCommandListenerTest {
     }
 
     private SlashCommandListener newListener(SessionStore store) {
-        return new SlashCommandListener(
-                mock(GatewayDiscordClient.class),
+        return SlashCommandListenerTestFactory.create(
                 pollStore,
                 store,
                 reminderService,
-                readyNotificationService,
-                false
+                readyNotificationService
         );
     }
 }

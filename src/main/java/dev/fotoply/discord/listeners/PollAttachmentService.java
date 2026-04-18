@@ -1,0 +1,94 @@
+package dev.fotoply.discord.listeners;
+
+import dev.fotoply.discord.store.Poll;
+import dev.fotoply.discord.util.GridImageRenderer;
+import dev.fotoply.discord.util.PollRender;
+import discord4j.common.util.Snowflake;
+import discord4j.core.GatewayDiscordClient;
+import discord4j.core.object.entity.Member;
+import discord4j.core.spec.MessageCreateFields;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
+import java.io.InputStream;
+import java.net.URL;
+import java.util.List;
+import java.util.Optional;
+
+@Component
+public class PollAttachmentService {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(PollAttachmentService.class);
+
+    private static String normalizeLabel(String label, String fallback) {
+        if (label == null) {
+            return fallback;
+        }
+        String trimmed = label.trim();
+        return trimmed.isEmpty() ? fallback : trimmed;
+    }
+
+    public Mono<Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+        if (poll.getViewMode() != Poll.ViewMode.GRID) {
+            return Mono.just(Optional.empty());
+        }
+
+        return resolveGridProfiles(poll, guildId, client)
+                .map(rows -> PollRender.buildGridImageFile(poll, rows))
+                .onErrorResume(error -> {
+                    LOGGER.warn("Failed resolving grid profile data for poll {}", poll.getId(), error);
+                    return Mono.just(PollRender.buildGridImageFile(poll));
+                });
+    }
+
+    private Mono<List<GridImageRenderer.RowProfile>> resolveGridProfiles(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+        List<String> userIds = poll.voters().stream().sorted().toList();
+        return Flux.fromIterable(userIds)
+                .flatMapSequential(userId -> resolveGridProfile(userId, guildId, client), 4)
+                .collectList();
+    }
+
+    private Mono<GridImageRenderer.RowProfile> resolveGridProfile(String userId, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+        Mono<Member> memberMono = guildId
+                .map(id -> client.getGuildById(id)
+                        .flatMap(guild -> guild.getMemberById(Snowflake.of(userId)))
+                        .onErrorResume(_ -> Mono.empty()))
+                .orElse(Mono.empty());
+
+        return memberMono
+                .flatMap(member -> fetchAvatarBytes(member.getEffectiveAvatarUrl())
+                        .map(avatar -> new GridImageRenderer.RowProfile(
+                                userId,
+                                normalizeLabel(member.getDisplayName(), userId),
+                                avatar.orElse(null)
+                        )))
+                .switchIfEmpty(client.getUserById(Snowflake.of(userId))
+                        .flatMap(user -> fetchAvatarBytes(user.getAvatarUrl())
+                                .map(avatar -> new GridImageRenderer.RowProfile(
+                                        userId,
+                                        normalizeLabel(user.getGlobalName().orElse(user.getUsername()), userId),
+                                        avatar.orElse(null)
+                                )))
+                        .onErrorResume(_ -> Mono.empty()))
+                .switchIfEmpty(Mono.just(new GridImageRenderer.RowProfile(userId, userId, null)));
+    }
+
+    private Mono<Optional<byte[]>> fetchAvatarBytes(String avatarUrl) {
+        if (avatarUrl == null || avatarUrl.isBlank()) {
+            return Mono.just(Optional.empty());
+        }
+
+        return Mono.fromCallable(() -> {
+                    try (InputStream input = new URL(avatarUrl).openStream()) {
+                        return Optional.of(input.readAllBytes());
+                    }
+                })
+                .subscribeOn(Schedulers.boundedElastic())
+                .onErrorReturn(Optional.empty());
+    }
+}
+

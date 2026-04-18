@@ -27,9 +27,6 @@ public class ReadyNotificationService {
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final Map<String, ScheduledFuture<?>> pending = new ConcurrentHashMap<>();
 
-    record ReadyConfig(boolean enabled, long delayMs) {
-    }
-
     public ReadyNotificationService(PollStore pollStore, ReminderService reminderService, GatewayDiscordClient client) {
         this.pollStore = pollStore;
         this.reminderService = reminderService;
@@ -169,6 +166,9 @@ public class ReadyNotificationService {
                     return Mono.empty();
                 })
                 .defaultIfEmpty("");
+    }
+
+    record ReadyConfig(boolean enabled, long delayMs) {
     }
 }
 

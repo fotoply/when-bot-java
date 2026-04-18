@@ -18,16 +18,14 @@ public final class Env {
     public static String require(String key) {
         String value = lookup(key);
         if (value == null || value.isBlank()) {
-            throw new IllegalStateException(
-                    """
-                            Missing required configuration: %s
-                            Checked sources in order: process environment, JVM system properties, and .env file at %s
-                            Set it before startup, for example in PowerShell:
-                            $env:%s="<value>"
-                            Or add it to .env file at %s with the format:
-                            %s=<value>
-                            """.formatted(key, dotEnvPath, key, dotEnvPath, key)
-            );
+            throw new IllegalStateException("""
+                    Missing required configuration: %s
+                    Checked sources in order: process environment, JVM system properties, and .env file at %s
+                    Set it before startup, for example in PowerShell:
+                    $env:%s="<value>"
+                    Or add it to .env file at %s with the format:
+                    %s=<value>
+                    """.formatted(key, dotEnvPath, key, dotEnvPath, key));
         }
         return value;
     }

@@ -1,0 +1,128 @@
+package dev.fotoply.discord.listeners.slash;
+
+import dev.fotoply.discord.listeners.PollAttachmentService;
+import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.store.Poll;
+import dev.fotoply.discord.util.PollRender;
+import discord4j.common.util.Snowflake;
+import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
+import discord4j.core.object.command.ApplicationCommandInteractionOption;
+import discord4j.core.object.entity.Message;
+import discord4j.core.object.entity.channel.MessageChannel;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import reactor.core.publisher.Mono;
+
+import java.util.List;
+import java.util.Optional;
+
+@Component
+public class PollCommandHandler implements SlashCommandHandler {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(PollCommandHandler.class);
+
+    private final PollService pollService;
+    private final PollAttachmentService pollAttachmentService;
+
+    public PollCommandHandler(PollService pollService, PollAttachmentService pollAttachmentService) {
+        this.pollService = pollService;
+        this.pollAttachmentService = pollAttachmentService;
+    }
+
+    @Override
+    public String commandName() {
+        return "poll";
+    }
+
+    @Override
+    public Mono<Void> handle(ChatInputInteractionEvent event) {
+        Optional<ApplicationCommandInteractionOption> sub = event.getOptions().stream().findFirst();
+        if (sub.isEmpty()) {
+            return event.reply().withEphemeral(true).withContent("Missing subcommand");
+        }
+
+        return switch (sub.get().getName()) {
+            case "list" -> handleList(event);
+            case "repost" -> handleRepost(event, sub.get());
+            default -> event.reply().withEphemeral(true).withContent("Unknown poll subcommand");
+        };
+    }
+
+    private Mono<Void> handleList(ChatInputInteractionEvent event) {
+        List<Poll> open = pollService.listOpenPolls();
+        if (open.isEmpty()) {
+            return event.reply().withEphemeral(true).withContent("No open polls.");
+        }
+
+        StringBuilder builder = new StringBuilder("Open polls:\n");
+        for (Poll poll : open) {
+            builder.append("- #")
+                    .append(poll.getId())
+                    .append(" in <#")
+                    .append(poll.getChannelId())
+                    .append(">\n");
+        }
+        return event.reply().withEphemeral(true).withContent(builder.toString());
+    }
+
+    private Mono<Void> handleRepost(ChatInputInteractionEvent event, ApplicationCommandInteractionOption subcommand) {
+        String pollId = subcommand.getOption("id")
+                .flatMap(ApplicationCommandInteractionOption::getValue)
+                .map(value -> value.asString())
+                .orElse("");
+
+        Optional<Poll> maybePoll = pollService.findPoll(pollId);
+        if (maybePoll.isEmpty()) {
+            return event.reply().withEphemeral(true).withContent("Unknown poll id");
+        }
+
+        Poll poll = maybePoll.get();
+        String requester = event.getInteraction().getUser().getId().asString();
+        if (!poll.getCreatorId().equals(requester)) {
+            return event.reply().withEphemeral(true).withContent("Only the poll creator can repost.");
+        }
+
+        Mono<MessageChannel> targetChannelMono = subcommand.getOption("channel")
+                .flatMap(ApplicationCommandInteractionOption::getValue)
+                .map(value -> value.asChannel().ofType(MessageChannel.class))
+                .orElseGet(() -> event.getInteraction().getChannel().ofType(MessageChannel.class));
+
+        return targetChannelMono
+                .flatMap(channel -> repostToChannel(event, poll, channel))
+                .switchIfEmpty(event.reply().withEphemeral(true).withContent("Destination must be a text-sendable channel."));
+    }
+
+    private Mono<Void> repostToChannel(ChatInputInteractionEvent event, Poll poll, MessageChannel channel) {
+        return pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
+                .flatMap(gridImage -> {
+                    var createMono = channel.createMessage(PollRender.buildContent(poll))
+                            .withComponents(PollRender.buildComponents(poll));
+                    if (gridImage.isPresent()) {
+                        createMono = createMono.withFiles(gridImage.get());
+                    }
+
+                    return createMono.flatMap(message -> {
+                        if (!poll.isClosed() && poll.getMessageId() != null) {
+                            event.getClient().getChannelById(Snowflake.of(poll.getChannelId()))
+                                    .ofType(MessageChannel.class)
+                                    .flatMap(ch -> ch.getMessageById(Snowflake.of(poll.getMessageId())))
+                                    .flatMap(Message::delete)
+                                    .onErrorResume(_ -> {
+                                        LOGGER.warn("Failed deleting previous poll message {} during repost for poll {}", poll.getMessageId(), poll.getId());
+                                        return Mono.empty();
+                                    })
+                                    .subscribe();
+                        }
+
+                        try {
+                            pollService.linkPollMessage(poll.getId(), channel.getId().asString(), message.getId().asString());
+                        } catch (Exception e) {
+                            return Mono.error(e);
+                        }
+                        return event.reply().withEphemeral(true).withContent("Poll reposted.");
+                    });
+                });
+    }
+}
+
