@@ -1,0 +1,50 @@
+package dev.fotoply.discord.util;
+
+import dev.fotoply.discord.store.Poll;
+import org.junit.jupiter.api.Test;
+
+import javax.imageio.ImageIO;
+import java.io.ByteArrayInputStream;
+import java.util.List;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class GridImageRendererTest {
+
+    @Test
+    void gridRender_render_whenPollGridProvided_rendersPngBytes() throws Exception {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19", "2026-04-20"), Set.of("role1"), 0L);
+        poll.getSelections().get("2026-04-19").add("u1");
+        poll.getSelections().get("2026-04-20").add("u2");
+        poll.getSelections().get(Poll.NONE).add("u3");
+
+        byte[] png = GridImageRenderer.render(
+                poll,
+                List.of(
+                        new GridImageRenderer.RowProfile("u1", "Alice", null),
+                        new GridImageRenderer.RowProfile("u2", "Bob", null),
+                        new GridImageRenderer.RowProfile("u3", "Charlie", null)
+                )
+        );
+
+        assertThat(png).isNotEmpty();
+        assertThat(png.length).isGreaterThan(128);
+        assertThat(png[0]).isEqualTo((byte) 0x89);
+        assertThat(png[1]).isEqualTo((byte) 0x50);
+        assertThat(png[2]).isEqualTo((byte) 0x4E);
+        assertThat(png[3]).isEqualTo((byte) 0x47);
+
+        var image = ImageIO.read(new ByteArrayInputStream(png));
+        int argb = image.getRGB(0, 0);
+        int alpha = (argb >>> 24) & 0xFF;
+        assertThat(alpha).isZero();
+
+        // Row strip should remain transparent outside drawn avatar/text/cell regions.
+        int rowBgArgb = image.getRGB(image.getWidth() / 4, 80);
+        int rowBgAlpha = (rowBgArgb >>> 24) & 0xFF;
+        assertThat(rowBgAlpha).isZero();
+    }
+}
+
+

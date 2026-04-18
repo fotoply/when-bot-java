@@ -1,0 +1,58 @@
+package dev.fotoply.discord.service;
+
+import java.time.LocalTime;
+import java.time.format.DateTimeParseException;
+import java.util.Locale;
+
+public final class ConfigValues {
+
+    private ConfigValues() {
+    }
+
+    public static Long parseDelayMillis(String input) {
+        if (input == null || input.isBlank()) {
+            return null;
+        }
+
+        String raw = input.trim().toLowerCase(Locale.ROOT);
+        try {
+            if (raw.matches("\\d+")) {
+                return Long.parseLong(raw) * 60_000L;
+            }
+            if (raw.matches("\\d+[smhd]")) {
+                long value = Long.parseLong(raw.substring(0, raw.length() - 1));
+                char unit = raw.charAt(raw.length() - 1);
+                return switch (unit) {
+                    case 's' -> value * 1_000L;
+                    case 'm' -> value * 60_000L;
+                    case 'h' -> value * 3_600_000L;
+                    case 'd' -> value * 86_400_000L;
+                    default -> null;
+                };
+            }
+        } catch (NumberFormatException _) {
+            return null;
+        }
+        return null;
+    }
+
+    public static String normalizeStartTime(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        if ("clear".equalsIgnoreCase(value.trim())) {
+            return "clear";
+        }
+
+        try {
+            LocalTime parsed = LocalTime.parse(value.trim());
+            if (parsed.getMinute() != 0) {
+                return null;
+            }
+            return String.format(Locale.ROOT, "%02d:%02d", parsed.getHour(), parsed.getMinute());
+        } catch (DateTimeParseException _) {
+            return null;
+        }
+    }
+}
+

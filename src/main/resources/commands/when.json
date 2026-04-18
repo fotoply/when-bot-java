@@ -1,0 +1,12 @@
+{
+  "name": "when",
+  "description": "Create a date availability poll",
+  "options": [
+    {
+      "name": "role",
+      "description": "Optional role to target for this poll",
+      "type": 8,
+      "required": false
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "poll",
+  "description": "Poll management commands",
+  "options": [
+    {
+      "name": "list",
+      "description": "List open polls",
+      "type": 1
+    },
+    {
+      "name": "repost",
+      "description": "Repost a poll message",
+      "type": 1,
+      "options": [
+        {
+          "name": "id",
+          "description": "Poll id",
+          "type": 3,
+          "required": true
+        },
+        {
+          "name": "channel",
+          "description": "Destination channel",
+          "type": 7,
+          "required": false
+        }
+      ]
+    }
+  ]
+}

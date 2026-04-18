@@ -1,0 +1,117 @@
+{
+  "name": "config",
+  "description": "Channel configuration",
+  "default_member_permissions": "8",
+  "options": [
+    {
+      "name": "default-role",
+      "description": "Manage default role used by /when",
+      "type": 1,
+      "options": [
+        {
+          "name": "action",
+          "description": "Action",
+          "type": 3,
+          "required": true,
+          "choices": [
+            {
+              "name": "show",
+              "value": "show"
+            },
+            {
+              "name": "set",
+              "value": "set"
+            },
+            {
+              "name": "clear",
+              "value": "clear"
+            }
+          ]
+        },
+        {
+          "name": "role",
+          "description": "Role",
+          "type": 8,
+          "required": false
+        }
+      ]
+    },
+    {
+      "name": "reminders",
+      "description": "Reminder schedule settings",
+      "type": 1,
+      "options": [
+        {
+          "name": "action",
+          "description": "Action",
+          "type": 3,
+          "required": true,
+          "choices": [
+            {
+              "name": "show",
+              "value": "show"
+            },
+            {
+              "name": "set",
+              "value": "set"
+            }
+          ]
+        },
+        {
+          "name": "enabled",
+          "description": "Enable reminders",
+          "type": 5,
+          "required": false
+        },
+        {
+          "name": "interval_hours",
+          "description": "Reminder interval in hours",
+          "type": 4,
+          "required": false
+        },
+        {
+          "name": "start_time",
+          "description": "Anchor time HH:mm UTC or clear",
+          "type": 3,
+          "required": false
+        }
+      ]
+    },
+    {
+      "name": "ready",
+      "description": "Ready-notification settings",
+      "type": 1,
+      "options": [
+        {
+          "name": "action",
+          "description": "Action",
+          "type": 3,
+          "required": true,
+          "choices": [
+            {
+              "name": "show",
+              "value": "show"
+            },
+            {
+              "name": "set",
+              "value": "set"
+            }
+          ]
+        },
+        {
+          "name": "enabled",
+          "description": "Enable ready notifications",
+          "type": 5,
+          "required": false
+        },
+        {
+          "name": "delay",
+          "description": "Quiet delay (e.g. 5m, 1h)",
+          "type": 3,
+          "required": false
+        }
+      ]
+    }
+  ]
+}
+

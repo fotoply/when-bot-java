@@ -1,0 +1,148 @@
+package dev.fotoply.discord.util;
+
+import dev.fotoply.discord.store.Poll;
+import discord4j.core.object.component.ActionRow;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.IntStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class PollRenderTest {
+
+    @Test
+    void gridRender_buildGridImageFile_whenViewModeGrid_buildsAttachment() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        var file = PollRender.buildGridImageFile(poll);
+
+        assertThat(file).isPresent();
+        assertThat(file.orElseThrow().name()).isEqualTo(PollRender.GRID_IMAGE_FILENAME);
+    }
+
+    @Test
+    void gridRender_buildContent_whenViewModeGrid_hidesTextDateList() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+        poll.getSelections().get("2026-04-19").add("u1");
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).startsWith("Poll (grid view)");
+        assertThat(content).doesNotContain("2026-04-19:");
+        assertThat(content).doesNotContain("Voters:");
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenViewModeList_returnsEmpty() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.LIST);
+
+        assertThat(PollRender.buildGridImageFile(poll)).isEmpty();
+    }
+
+    @Test
+    void roleMention_buildContent_whenRoleSpecificPoll_includesRoleMentionPrefix() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), Set.of("1234567890"), 0L);
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).startsWith("<@&1234567890>\nPoll\n");
+    }
+
+    @Test
+    void roleMention_buildContent_whenNonRolePoll_keepsHeaderUnchanged() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).startsWith("Poll\n");
+        assertThat(content).doesNotContain("<@&");
+    }
+
+    @Test
+    void roleMention_buildContent_whenCompactOrTruncated_keepsRoleMentionPrefix() {
+        List<String> dates = IntStream.range(0, 700)
+                .mapToObj(i -> "date-" + i)
+                .toList();
+        Poll poll = new Poll("poll1", "channel1", "user1", dates, Set.of("1234567890"), 0L);
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).startsWith("<@&1234567890>\nPoll\n");
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+    }
+
+    @Test
+    void listRender_buildContent_whenClosed_includesClosedHeaderAndNoneLine() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setClosed(true);
+        poll.getSelections().get(Poll.NONE).add("u2");
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).startsWith("Poll (closed)\n");
+        assertThat(content).contains("- None of these dates: <@u2>");
+    }
+
+    @Test
+    void listRender_buildContent_whenAllRealVotersOnDate_marksStarHighlight() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19", "2026-04-20"), null, 0L);
+        poll.getSelections().get("2026-04-19").addAll(Set.of("u1", "u2"));
+        poll.getSelections().get("2026-04-20").add("u1");
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).contains("⭐ 2026-04-19:");
+        assertThat(content).contains("- 2026-04-20:");
+    }
+
+    @Test
+    void components_buildComponents_whenPollClosed_returnsNoComponents() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setClosed(true);
+
+        assertThat(PollRender.buildComponents(poll)).isEmpty();
+    }
+
+    @Test
+    void components_buildComponents_whenManyDates_keepsActionRowsWithinFiveButtons() {
+        List<String> dates = IntStream.rangeClosed(1, 12).mapToObj(i -> "2026-05-" + String.format("%02d", i)).toList();
+        Poll poll = new Poll("poll1", "channel1", "user1", dates, null, 0L);
+
+        List<discord4j.core.object.component.TopLevelMessageComponent> components = PollRender.buildComponents(poll);
+        List<ActionRow> rows = components.stream().map(ActionRow.class::cast).toList();
+
+        assertThat(rows).isNotEmpty();
+        assertThat(rows).allMatch(row -> row.getChildren().size() <= 5);
+    }
+
+    @Test
+    void components_buildComponents_whenLastDateRowHasRoom_mergesControlButtonsIntoLastRow() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+
+        List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
+
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst().getChildren()).hasSize(5);
+    }
+
+    @Test
+    void components_buildComponents_whenLastDateRowFull_addsSeparateControlsRow() {
+        List<String> dates = new ArrayList<>();
+        for (int i = 1; i <= 7; i++) {
+            dates.add("2026-04-" + String.format("%02d", i));
+        }
+        Poll poll = new Poll("poll1", "channel1", "user1", dates, null, 0L);
+
+        List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
+
+        assertThat(rows).hasSize(3);
+        assertThat(rows.get(2).getChildren()).hasSize(3);
+    }
+}
+

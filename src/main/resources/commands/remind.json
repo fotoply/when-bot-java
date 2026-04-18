@@ -1,0 +1,13 @@
+{
+  "name": "remind",
+  "description": "Reminder controls",
+  "default_member_permissions": "8",
+  "options": [
+    {
+      "name": "now",
+      "description": "Force reminders for this channel now",
+      "type": 1
+    }
+  ]
+}
+
