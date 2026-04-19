@@ -5,6 +5,7 @@ import discord4j.core.object.component.ActionRow;
 import discord4j.core.spec.MessageCreateFields;
 import org.junit.jupiter.api.Test;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -58,6 +59,26 @@ class PollRenderTest {
 
         assertThat(file).isPresent();
         assertThat(file.orElseThrow().name()).isEqualTo(PollRender.GRID_IMAGE_FILENAME);
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenInputStreamReadMultipleTimes_eachReadHasBytes() throws Exception {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
+        byte[] firstRead;
+        byte[] secondRead;
+        try (InputStream first = file.inputStream()) {
+            firstRead = first.readAllBytes();
+        }
+        try (InputStream second = file.inputStream()) {
+            secondRead = second.readAllBytes();
+        }
+
+        assertThat(firstRead.length).isGreaterThan(0);
+        assertThat(secondRead.length).isGreaterThan(0);
+        assertThat(secondRead).isEqualTo(firstRead);
     }
 
     @Test

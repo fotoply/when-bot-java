@@ -122,8 +122,8 @@ public class PollInteractionHandler {
                     .withContent("Failed to update view mode.");
         }
 
-        return pollUpdateBatchService.flushNow(pollId)
-                .then(event.deferEdit());
+        return event.deferEdit()
+                .then(pollUpdateBatchService.flushNow(pollId));
     }
 
     private @NonNull Mono<@NonNull Void> onClose(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
@@ -202,8 +202,8 @@ public class PollInteractionHandler {
                     .withContent("Close failed.");
         }
 
-        return pollUpdateBatchService.flushNow(pollId)
-                .then(event.deferEdit());
+        return event.deferEdit()
+                .then(pollUpdateBatchService.flushNow(pollId));
     }
 }
 

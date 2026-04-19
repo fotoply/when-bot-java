@@ -57,7 +57,6 @@ public final class GridImageRenderer {
         Graphics2D g = image.createGraphics();
         applyQualityHints(g);
 
-        int headerY = PADDING;
         int tableY = PADDING + HEADER_HEIGHT;
         int gridX = PADDING + rowLabelWidth;
 
@@ -65,7 +64,7 @@ public final class GridImageRenderer {
         for (int c = 0; c < colCount; c++) {
             int x = gridX + c * (CELL_SIZE + CELL_GAP);
             String key = columnKeys.size() > c ? columnKeys.get(c) : "-";
-            drawHeaderCell(g, headerFont, key, x, headerY, CELL_SIZE, HEADER_HEIGHT);
+            drawHeaderCell(g, headerFont, key, x, PADDING, CELL_SIZE, HEADER_HEIGHT);
         }
 
         g.setFont(labelFont);
@@ -109,8 +108,12 @@ public final class GridImageRenderer {
         g.dispose();
 
         try (ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            ImageIO.write(image, "png", output);
-            return output.toByteArray();
+            boolean written = ImageIO.write(image, "png", output);
+            byte[] png = output.toByteArray();
+            if (!written || png.length == 0) {
+                throw new IllegalStateException("Failed to encode poll grid image as PNG");
+            }
+            return png;
         } catch (IOException e) {
             throw new IllegalStateException("Failed to render poll grid image", e);
         }

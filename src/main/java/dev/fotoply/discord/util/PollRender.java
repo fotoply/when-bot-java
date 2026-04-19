@@ -6,13 +6,17 @@ import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.Button;
 import discord4j.core.object.component.TopLevelMessageComponent;
 import discord4j.core.spec.MessageCreateFields;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.util.*;
 
 public final class PollRender {
 
     public static final String GRID_IMAGE_FILENAME = "poll-grid.png";
+    private static final Logger LOGGER = LoggerFactory.getLogger(PollRender.class);
     private static final int DISCORD_MESSAGE_LIMIT = 2000;
     private static final String TRUNCATED_MARKER = "... (truncated)\n";
 
@@ -162,12 +166,37 @@ public final class PollRender {
         try {
             byte[] png = GridImageRenderer.render(poll, profiles);
             if (png.length == 0) {
+                LOGGER.warn("Grid renderer returned empty PNG bytes for poll {}", poll.getId());
                 return Optional.empty();
             }
-            return Optional.of(MessageCreateFields.File.of(GRID_IMAGE_FILENAME, new ByteArrayInputStream(png)));
-        } catch (RuntimeException _) {
-            // Fall back to text-only rendering if image generation fails.
+            // Use a file wrapper that returns a new stream each call to avoid empty uploads on retries.
+            return Optional.of(new ReusableGridFile(png));
+        } catch (RuntimeException error) {
+            LOGGER.warn("Failed to build grid image for poll {}", poll.getId(), error);
             return Optional.empty();
+        }
+    }
+
+    private static final class ReusableGridFile implements MessageCreateFields.File {
+        private final byte[] png;
+
+        private ReusableGridFile(byte[] png) {
+            this.png = Arrays.copyOf(png, png.length);
+        }
+
+        @Override
+        public String name() {
+            return GRID_IMAGE_FILENAME;
+        }
+
+        @Override
+        public String description() {
+            return null;
+        }
+
+        @Override
+        public InputStream inputStream() {
+            return new ByteArrayInputStream(png);
         }
     }
 

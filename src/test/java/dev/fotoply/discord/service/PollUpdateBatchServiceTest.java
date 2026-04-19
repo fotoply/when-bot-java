@@ -5,31 +5,52 @@ import dev.fotoply.discord.listeners.PollAttachmentService;
 import dev.fotoply.discord.listeners.PollInteractionHandler;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
+import dev.fotoply.discord.store.SessionStore;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
 import discord4j.core.object.entity.Guild;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
+import discord4j.core.spec.MessageCreateFields;
+import discord4j.core.spec.MessageEditMono;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.jspecify.annotations.NonNull;
 import reactor.core.publisher.Mono;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.InputStream;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import org.mockito.ArgumentCaptor;
 
 class PollUpdateBatchServiceTest {
+
+    @TempDir
+    Path tempDir;
 
     private PollUpdateBatchService service;
 
@@ -156,6 +177,111 @@ class PollUpdateBatchServiceTest {
         verify(pollService, times(3)).toggleDateVote("poll-rapid", "2026-04-19", "user-1");
         verify(batchService, times(3)).scheduleRefresh("poll-rapid");
     }
+
+    @Test
+    void flushNow_whenSwitchViewHappensAfterScheduledFlushStarts_doesNotOverlapEdits() throws Exception {
+        Path db = tempDir.resolve("poll-update-batch-grid-race.db");
+        String previousDbPath = System.getProperty("WHEN_DB_PATH");
+        System.setProperty("WHEN_DB_PATH", db.toString());
+        try (PollStore pollStore = new PollStore(new ObjectMapper())) {
+            Poll poll = pollStore.createPoll("1001", "creator-1", List.of("2026-04-19", "2026-04-20"), null);
+            pollStore.setMessageAndChannel(poll.getId(), "1001", "2002");
+            pollStore.setViewMode(poll.getId(), Poll.ViewMode.GRID);
+
+            ReadyNotificationService readyNotificationService = mock(ReadyNotificationService.class);
+            when(readyNotificationService.onPollActivity(anyString())).thenReturn(Mono.empty());
+
+            PollService pollService = new PollService(
+                    pollStore,
+                    new SessionStore(),
+                    new ConfigService(pollStore),
+                    readyNotificationService
+            );
+            PollAttachmentService attachmentService = new PollAttachmentService();
+
+            GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+            GuildMessageChannel channel = mock(GuildMessageChannel.class);
+            Message message = mock(Message.class);
+            Guild guild = mock(Guild.class);
+            MessageEditMono editMono = mock(MessageEditMono.class);
+            AtomicInteger editCalls = new AtomicInteger(0);
+            CountDownLatch firstEditStarted = new CountDownLatch(1);
+            CountDownLatch releaseEdits = new CountDownLatch(1);
+
+            when(client.getChannelById(any(Snowflake.class))).thenReturn(Mono.just(channel));
+            when(channel.getMessageById(any(Snowflake.class))).thenReturn(Mono.just(message));
+            when(channel.getGuild()).thenReturn(Mono.just(guild));
+            when(guild.getId()).thenReturn(Snowflake.of("3003"));
+            when(client.getGuildById(any(Snowflake.class))).thenReturn(Mono.empty());
+            when(client.getUserById(any(Snowflake.class))).thenReturn(Mono.empty());
+            when(message.edit()).thenAnswer(_ -> {
+                int calls = editCalls.incrementAndGet();
+                if (calls == 1) {
+                    firstEditStarted.countDown();
+                }
+                return editMono;
+            });
+            when(editMono.withContentOrNull(anyString())).thenReturn(editMono);
+            when(editMono.withComponents(anyList())).thenReturn(editMono);
+            when(editMono.withAttachmentsOrNull(anyList())).thenReturn(editMono);
+            when(editMono.withFiles(any(MessageCreateFields.File.class))).thenReturn(editMono);
+            when(editMono.then()).thenReturn(Mono.fromRunnable(() -> {
+                try {
+                    releaseEdits.await(2, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(e);
+                }
+            }));
+
+            service = spy(new PollUpdateBatchService(
+                    pollService,
+                    pollStore,
+                    attachmentService,
+                    client,
+                    1L
+            ));
+
+            assertThat(pollService.toggleDateVote(poll.getId(), "2026-04-19", "1")).isTrue();
+            service.scheduleRefresh(poll.getId());
+            assertThat(firstEditStarted.await(2, TimeUnit.SECONDS)).isTrue();
+
+            pollService.setPollViewMode(poll.getId(), Poll.ViewMode.LIST);
+            var executor = Executors.newSingleThreadExecutor();
+            Future<?> flushFuture = executor.submit(() -> service.flushNow(poll.getId()).block());
+
+            long waitUntil = System.currentTimeMillis() + 2_000L;
+            while (editCalls.get() < 2 && System.currentTimeMillis() < waitUntil) {
+                Thread.sleep(10L);
+            }
+            boolean secondEditObservedBeforeRelease = editCalls.get() >= 2;
+            releaseEdits.countDown();
+            flushFuture.get(2, TimeUnit.SECONDS);
+            executor.shutdownNow();
+
+            ArgumentCaptor<MessageCreateFields.File> fileCaptor = ArgumentCaptor.forClass(MessageCreateFields.File.class);
+            verify(editMono, atLeastOnce()).withFiles(fileCaptor.capture());
+
+            List<Integer> capturedGridFileSizes = new ArrayList<>();
+            for (MessageCreateFields.File file : fileCaptor.getAllValues()) {
+                try (InputStream inputStream = file.inputStream()) {
+                    capturedGridFileSizes.add(inputStream.readAllBytes().length);
+                }
+            }
+
+            assertThat(capturedGridFileSizes).isNotEmpty();
+            assertThat(capturedGridFileSizes).allMatch(size -> size > 0);
+            // Core race assertion: a second edit must not start while the first edit is still in-flight.
+            assertThat(secondEditObservedBeforeRelease).isFalse();
+        } finally {
+            if (previousDbPath == null) {
+                System.clearProperty("WHEN_DB_PATH");
+            } else {
+                System.setProperty("WHEN_DB_PATH", previousDbPath);
+            }
+        }
+    }
+
 
     private static final class CountingPollUpdateBatchService extends PollUpdateBatchService {
         private final AtomicInteger messageEditCount;

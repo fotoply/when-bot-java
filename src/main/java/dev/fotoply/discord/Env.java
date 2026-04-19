@@ -7,8 +7,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public final class Env {
+    private static final Logger LOGGER = LoggerFactory.getLogger(Env.class);
     private static final Path DEFAULT_DOT_ENV_PATH = Path.of(".env").toAbsolutePath().normalize();
     private static volatile Path dotEnvPath = DEFAULT_DOT_ENV_PATH;
     private static volatile Map<String, String> dotEnvCache;
@@ -87,8 +90,8 @@ public final class Env {
                 values.put(key, properties.getProperty(key));
             }
             return Collections.unmodifiableMap(values);
-        } catch (Exception _) {
-            // Ignore malformed property files and continue with other config sources.
+        } catch (Exception readError) {
+            LOGGER.warn("Failed reading .env file at {}", path, readError);
             return Map.of();
         }
     }

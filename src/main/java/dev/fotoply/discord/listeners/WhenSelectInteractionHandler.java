@@ -166,20 +166,26 @@ public class WhenSelectInteractionHandler {
                                                 pollService.linkPollMessage(poll.getId(), channel.getId().asString(), posted.getId().asString());
                                                 pollService.clearWhenSession(userId);
                                                 pollService.recordPollActivity(poll.getId());
-                                            } catch (Exception _) {
+                                            } catch (Exception persistError) {
+                                                LOGGER.warn("Failed finalizing created poll {} for user {}", poll.getId(), userId, persistError);
                                                 return Mono.empty();
                                             }
-                                            return event.deleteReply().onErrorResume(_ -> Mono.empty());
+                                            return event.deleteReply().onErrorResume(deleteError -> {
+                                                LOGGER.warn("Failed deleting deferred setup reply for poll {}", poll.getId(), deleteError);
+                                                return Mono.empty();
+                                            });
                                         })
-                                        .onErrorResume(_ -> {
+                                        .onErrorResume(createError -> {
+                                            LOGGER.warn("Failed posting poll message for poll {}", poll.getId(), createError);
                                             try {
                                                 pollService.removePoll(poll.getId());
-                                            } catch (Exception __) {
-                                                return Mono.empty();
+                                            } catch (Exception cleanupError) {
+                                                LOGGER.warn("Failed cleaning up poll {} after post error", poll.getId(), cleanupError);
                                             }
                                             return Mono.empty();
                                         });
-                            } catch (Exception _) {
+                            } catch (Exception creationError) {
+                                LOGGER.warn("Failed creating poll for user {} in channel {}", userId, channel.getId().asString(), creationError);
                                 return Mono.empty();
                             }
                         })

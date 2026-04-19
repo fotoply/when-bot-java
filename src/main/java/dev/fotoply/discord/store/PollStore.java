@@ -151,7 +151,8 @@ public class PollStore implements AutoCloseable {
                         if (!parsed.isEmpty()) {
                             roleIds = new LinkedHashSet<>(parsed);
                         }
-                    } catch (Exception _) {
+                    } catch (Exception parseError) {
+                        LOGGER.warn("Failed parsing roles JSON while loading poll {}", id, parseError);
                     }
                 }
 

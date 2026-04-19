@@ -123,8 +123,8 @@ public class PollCommandHandler implements SlashCommandHandler {
                                     .ofType(MessageChannel.class)
                                     .flatMap(ch -> ch.getMessageById(Snowflake.of(poll.getMessageId())))
                                     .flatMap(Message::delete)
-                                    .onErrorResume(_ -> {
-                                        LOGGER.warn("Failed deleting previous poll message {} during repost for poll {}", poll.getMessageId(), poll.getId());
+                                    .onErrorResume(deleteError -> {
+                                        LOGGER.warn("Failed deleting previous poll message {} during repost for poll {}", poll.getMessageId(), poll.getId(), deleteError);
                                         return Mono.empty();
                                     })
                                     .subscribe();

@@ -2,11 +2,13 @@ package dev.fotoply.discord.listeners;
 
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.util.GridImageRenderer;
+import dev.fotoply.discord.util.GridImageRenderer.RowProfile;
 import dev.fotoply.discord.util.PollRender;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.entity.Member;
 import discord4j.core.spec.MessageCreateFields;
+import org.jspecify.annotations.NonNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -15,7 +17,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 import java.io.InputStream;
-import java.net.URL;
+import java.net.URI;
 import java.util.List;
 import java.util.Optional;
 
@@ -60,7 +62,7 @@ public class PollAttachmentService {
         return out.toString();
     }
 
-    public Mono<Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+    public @NonNull Mono<@NonNull Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
         if (poll.getViewMode() != Poll.ViewMode.GRID && !poll.isClosed()) {
             return Mono.just(Optional.empty());
         }
@@ -73,18 +75,21 @@ public class PollAttachmentService {
                 });
     }
 
-    private Mono<List<GridImageRenderer.RowProfile>> resolveGridProfiles(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+    private @NonNull Mono<@NonNull List<GridImageRenderer.RowProfile>> resolveGridProfiles(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
         List<String> userIds = poll.voters().stream().sorted().toList();
         return Flux.fromIterable(userIds)
                 .flatMapSequential(userId -> resolveGridProfile(userId, guildId, client), 4)
                 .collectList();
     }
 
-    private Mono<GridImageRenderer.RowProfile> resolveGridProfile(String userId, Optional<Snowflake> guildId, GatewayDiscordClient client) {
-        Mono<Member> memberMono = guildId
+    private @NonNull Mono<@NonNull RowProfile> resolveGridProfile(String userId, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+        Mono<@NonNull Member> memberMono = guildId
                 .map(id -> client.getGuildById(id)
                         .flatMap(guild -> guild.getMemberById(Snowflake.of(userId)))
-                        .onErrorResume(_ -> Mono.empty()))
+                        .onErrorResume(error -> {
+                            LOGGER.warn("Failed resolving guild member {} for grid image", userId, error);
+                            return Mono.empty();
+                        }))
                 .orElse(Mono.empty());
 
         return memberMono
@@ -101,22 +106,28 @@ public class PollAttachmentService {
                                         normalizeLabel(user.getGlobalName().orElse(user.getUsername()), userId),
                                         avatar.orElse(null)
                                 )))
-                        .onErrorResume(_ -> Mono.empty()))
+                        .onErrorResume(error -> {
+                            LOGGER.warn("Failed resolving user {} for grid image", userId, error);
+                            return Mono.empty();
+                        }))
                 .switchIfEmpty(Mono.just(new GridImageRenderer.RowProfile(userId, userId, null)));
     }
 
-    private Mono<Optional<byte[]>> fetchAvatarBytes(String avatarUrl) {
+    private @NonNull Mono<@NonNull Optional<byte[]>> fetchAvatarBytes(String avatarUrl) {
         if (avatarUrl == null || avatarUrl.isBlank()) {
             return Mono.just(Optional.empty());
         }
 
         return Mono.fromCallable(() -> {
-                    try (InputStream input = new URL(avatarUrl).openStream()) {
+                    try (InputStream input = URI.create(avatarUrl).toURL().openStream()) {
                         return Optional.of(input.readAllBytes());
                     }
                 })
                 .subscribeOn(Schedulers.boundedElastic())
-                .onErrorReturn(Optional.empty());
+                .onErrorResume(error -> {
+                    LOGGER.warn("Failed downloading avatar for grid image from {}", avatarUrl, error);
+                    return Mono.just(Optional.empty());
+                });
     }
 }
 

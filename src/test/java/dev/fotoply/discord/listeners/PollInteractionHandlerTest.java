@@ -49,6 +49,7 @@ class PollInteractionHandlerTest {
 
         when(event.getCustomId()).thenReturn(InteractionIds.VIEW_PREFIX + "poll-1");
         when(event.deferEdit()).thenReturn(deferEditMono);
+        when(deferEditMono.then(any(Mono.class))).thenReturn(Mono.empty());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
         when(pollUpdateBatchService.flushNow("poll-1")).thenReturn(Mono.empty());
 

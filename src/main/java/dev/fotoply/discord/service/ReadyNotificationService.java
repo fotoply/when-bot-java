@@ -161,8 +161,8 @@ public class ReadyNotificationService {
         return client.getChannelById(Snowflake.of(channelId))
                 .ofType(GuildMessageChannel.class)
                 .flatMap(channel -> channel.getGuild().map(guild -> guild.getId().asString()))
-                .onErrorResume(_ -> {
-                    LOGGER.warn("Failed to resolve guild id for ready channel {}", channelId);
+                .onErrorResume(resolveError -> {
+                    LOGGER.warn("Failed to resolve guild id for ready channel {}", channelId, resolveError);
                     return Mono.empty();
                 })
                 .defaultIfEmpty("");

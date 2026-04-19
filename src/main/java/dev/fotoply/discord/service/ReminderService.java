@@ -83,8 +83,8 @@ public class ReminderService {
                 return null;
             }
             return Long.toString(anchor);
-        } catch (Exception _) {
-            LOGGER.warn("Invalid reminder startTime '{}' for intervalHours {}", startTime, intervalHours);
+        } catch (Exception parseError) {
+            LOGGER.warn("Invalid reminder startTime '{}' for intervalHours {}", startTime, intervalHours, parseError);
             return null;
         }
     }
@@ -208,8 +208,8 @@ public class ReminderService {
                 .ofType(GuildMessageChannel.class)
                 .flatMap(channel -> channel.getMessageById(Snowflake.of(previousMessageId)))
                 .flatMap(Message::delete)
-                .onErrorResume(_ -> {
-                    LOGGER.warn("Failed to delete prior reminder message {} for poll {}", previousMessageId, poll.getId());
+                .onErrorResume(deleteError -> {
+                    LOGGER.warn("Failed to delete prior reminder message {} for poll {}", previousMessageId, poll.getId(), deleteError);
                     return Mono.empty();
                 })
                 .then(Mono.fromRunnable(() -> {
@@ -281,8 +281,8 @@ public class ReminderService {
         String guildId = client.getChannelById(Snowflake.of(channelId))
                 .ofType(GuildMessageChannel.class)
                 .flatMap(channel -> channel.getGuild().map(guild -> guild.getId().asString()))
-                .onErrorResume(_ -> {
-                    LOGGER.warn("Failed to resolve guild id for reminder channel {}", channelId);
+                .onErrorResume(resolveError -> {
+                    LOGGER.warn("Failed to resolve guild id for reminder channel {}", channelId, resolveError);
                     return Mono.empty();
                 })
                 .blockOptional()
