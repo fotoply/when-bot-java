@@ -6,6 +6,8 @@ import discord4j.core.DiscordClientBuilder;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.presence.ClientActivity;
 import discord4j.core.object.presence.ClientPresence;
+import discord4j.core.retriever.EntityRetrievalStrategy;
+import discord4j.core.shard.MemberRequestFilter;
 import discord4j.gateway.intent.Intent;
 import discord4j.gateway.intent.IntentSet;
 import discord4j.rest.RestClient;
@@ -27,8 +29,10 @@ public class SpringBot {
                 .setJacksonResources(JacksonResources.create())
                 .build()
                 .gateway()
-                .setEnabledIntents(IntentSet.of(Intent.GUILDS, Intent.GUILD_MEMBERS))
+                .setEnabledIntents(IntentSet.of(Intent.GUILDS, Intent.GUILD_MEMBERS, Intent.GUILD_PRESENCES, Intent.GUILD_MESSAGES, Intent.MESSAGE_CONTENT))
                 .setInitialPresence(ignore -> ClientPresence.online(ClientActivity.listening("/when")))
+                .setEntityRetrievalStrategy(EntityRetrievalStrategy.STORE_FALLBACK_REST)
+                .setMemberRequestFilter(MemberRequestFilter.all())
                 .login()
                 .block();
     }

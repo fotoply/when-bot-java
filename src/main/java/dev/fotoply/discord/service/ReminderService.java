@@ -91,32 +91,52 @@ public class ReminderService {
 
     public Mono<Integer> sendReminders(boolean force, String channelFilterId) {
         List<Poll> openPolls = pollStore.openPolls();
+        LOGGER.info("Reminder sweep start: force={}, channelFilterId={}, openPollCount={}", force, channelFilterId, openPolls.size());
         return Flux.fromIterable(openPolls)
                 .filter(poll -> channelFilterId == null || channelFilterId.equals(poll.getChannelId()))
+                .doOnNext(poll -> LOGGER.info("Reminder sweep evaluating pollId={}, channelId={}, closed={}, roleScopeSize={}",
+                        poll.getId(),
+                        poll.getChannelId(),
+                        poll.isClosed(),
+                        poll.getRoleIds() == null ? 0 : poll.getRoleIds().size()))
                 .concatMap(poll -> processPollReminder(poll, force)
                         .onErrorResume(error -> {
                             LOGGER.warn("Reminder processing failed for poll {}", poll.getId(), error);
                             return Mono.just(0);
                         }))
                 .reduce(0, Integer::sum)
-                .defaultIfEmpty(0);
+                .defaultIfEmpty(0)
+                .doOnNext(total -> LOGGER.info("Reminder sweep end: force={}, channelFilterId={}, pollBatchesReminded={}", force, channelFilterId, total));
     }
 
     public Mono<PollResponseStatus> responseStatusForPoll(Poll poll) {
         return eligibleMembersForPoll(poll)
                 .map(members -> {
                     Set<String> responders = poll.voters();
-                    LinkedHashSet<String> eligible = members.stream()
-                            .filter(member -> !member.isBot())
-                            .filter(member -> memberMatchesRoles(member, poll.getRoleIds()))
-                            .map(member -> member.getId().asString())
-                            .collect(Collectors.toCollection(LinkedHashSet::new));
+                    LinkedHashSet<String> eligible = new LinkedHashSet<>();
+                    for (Member member : members) {
+                        if (member.isBot()) {
+                            continue;
+                        }
+                        if (!memberMatchesRoles(member, poll.getRoleIds())) {
+                            continue;
+                        }
+                        eligible.add(member.getId().asString());
+                    }
                     LinkedHashSet<String> missing = new LinkedHashSet<>();
                     for (String userId : eligible) {
                         if (!responders.contains(userId)) {
                             missing.add(userId);
                         }
                     }
+                    LOGGER.info("Reminder response status: pollId={}, channelId={}, roleScope={}, fetchedMembers={}, eligibleCount={}, responderCount={}, nonResponderCount={}",
+                            poll.getId(),
+                            poll.getChannelId(),
+                            poll.getRoleIds(),
+                            members.size(),
+                            eligible.size(),
+                            responders.size(),
+                            missing.size());
                     return new PollResponseStatus(Set.copyOf(eligible), Set.copyOf(responders), Set.copyOf(missing));
                 });
     }
@@ -125,17 +145,9 @@ public class ReminderService {
         return client.getChannelById(Snowflake.of(poll.getChannelId()))
                 .ofType(GuildMessageChannel.class)
                 .flatMap(channel -> channel.getMembers().collectList()
-                        .flatMap(channelMembers -> channel.getGuild()
-                                .flatMap(guild -> guild.getMembers()
-                                        .filter(member -> channelMembers.stream()
-                                                .noneMatch(existing -> existing.getId().equals(member.getId())))
-                                        .collectList()
-                                        .map(guildMembers -> {
-                                            List<Member> members = new ArrayList<>(channelMembers);
-                                            members.addAll(guildMembers);
-                                            return members;
-                                        }))
-                                .defaultIfEmpty(channelMembers)))
+                        .doOnNext(channelMembers -> LOGGER.info(
+                                "Reminder eligibility base members: channelId={}, pollId={}, channelMemberCount={}",
+                                poll.getChannelId(), poll.getId(), channelMembers.size())))
                 .defaultIfEmpty(List.of());
     }
 
@@ -160,12 +172,25 @@ public class ReminderService {
         String channelId = poll.getChannelId();
         ReminderConfig config = reminderConfig(channelId);
         Instant now = Instant.now();
-        if (!shouldSendReminder(force, config.enabled(), config.intervalHours(), config.startTime(), config.lastSentEpochMs(), config.lastSlot(), now)) {
+        boolean due = shouldSendReminder(force, config.enabled(), config.intervalHours(), config.startTime(), config.lastSentEpochMs(), config.lastSlot(), now);
+        LOGGER.info("Reminder due check: pollId={}, channelId={}, force={}, enabled={}, intervalHours={}, startTime={}, lastSentEpochMs={}, lastSlot={}, due={}",
+                poll.getId(),
+                channelId,
+                force,
+                config.enabled(),
+                config.intervalHours(),
+                config.startTime(),
+                config.lastSentEpochMs(),
+                config.lastSlot(),
+                due);
+        if (!due) {
             return Mono.just(0);
         }
 
         return nonRespondersForPoll(poll)
                 .flatMap(nonResponders -> {
+                    LOGGER.info("Reminder non-responder set: pollId={}, channelId={}, nonResponderCount={}, nonResponderIds={}",
+                            poll.getId(), channelId, nonResponders.size(), nonResponders);
                     if (nonResponders.isEmpty()) {
                         return deleteTrackedReminder(poll).thenReturn(0);
                     }
@@ -327,6 +352,7 @@ public class ReminderService {
     protected String currentSlot(ReminderConfig config, Instant now) {
         return currentSlot(config.intervalHours(), config.startTime(), now);
     }
+
 
     protected record ReminderConfig(
             String guildId,

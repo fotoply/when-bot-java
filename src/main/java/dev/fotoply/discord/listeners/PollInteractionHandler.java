@@ -158,9 +158,10 @@ public class PollInteractionHandler {
                     .withContent("Selected message is not a poll.");
         }
         if (!poll.isClosed()) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Poll is already open.");
+            return pollUpdateBatchService.flushNow(poll.getId())
+                    .then(event.reply()
+                            .withEphemeral(true)
+                            .withContent("Poll is already open. Poll message refreshed."));
         }
 
         try {
@@ -171,10 +172,10 @@ public class PollInteractionHandler {
                     .withContent("Failed to reopen poll.");
         }
 
-        pollUpdateBatchService.scheduleRefresh(poll.getId());
-        return event.reply()
-                .withEphemeral(true)
-                .withContent("Poll reopened.");
+        return pollUpdateBatchService.flushNow(poll.getId())
+                .then(event.reply()
+                        .withEphemeral(true)
+                        .withContent("Poll reopened."));
     }
 
     private @NonNull Mono<@NonNull Void> handleCloseWithPermissions(@NonNull ButtonInteractionEvent event,

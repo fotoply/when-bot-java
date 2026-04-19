@@ -147,13 +147,12 @@ class ReminderServiceFlowTest {
     }
 
     @Test
-    void responseStatusForPoll_whenChannelMembersMissOneEligibleGuildMember_includesGuildCacheFallback() {
-        Poll poll = new Poll("poll-1d", "1001", "creator", List.of("2026-04-19"), null, 0L);
+    void responseStatusForPoll_whenUnscopedGuildHasExtraMember_onlyChannelMembersAreEligible() {
+        Poll poll = new Poll("poll-1d0", "1001", "creator", List.of("2026-04-19"), null, 0L);
         poll.getSelections().get("2026-04-19").addAll(Set.of("9001", "9002", "9003", "9004", "9005"));
 
         GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
         GuildMessageChannel channel = mock(GuildMessageChannel.class);
-        Guild guild = mock(Guild.class);
         PollStore pollStore = mock(PollStore.class);
 
         Member user1 = mock(Member.class);
@@ -161,39 +160,65 @@ class ReminderServiceFlowTest {
         Member user3 = mock(Member.class);
         Member user4 = mock(Member.class);
         Member user5 = mock(Member.class);
-        Member user6 = mock(Member.class);
 
         when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
         when(channel.getMembers()).thenReturn(Flux.just(user1, user2, user3, user4, user5));
-        when(channel.getGuild()).thenReturn(Mono.just(guild));
-        when(guild.getMembers()).thenReturn(Flux.just(user1, user2, user3, user4, user5, user6));
 
         when(user1.isBot()).thenReturn(false);
         when(user1.getId()).thenReturn(Snowflake.of("9001"));
-
         when(user2.isBot()).thenReturn(false);
         when(user2.getId()).thenReturn(Snowflake.of("9002"));
-
         when(user3.isBot()).thenReturn(false);
         when(user3.getId()).thenReturn(Snowflake.of("9003"));
-
         when(user4.isBot()).thenReturn(false);
         when(user4.getId()).thenReturn(Snowflake.of("9004"));
-
         when(user5.isBot()).thenReturn(false);
         when(user5.getId()).thenReturn(Snowflake.of("9005"));
-
-        when(user6.isBot()).thenReturn(false);
-        when(user6.getId()).thenReturn(Snowflake.of("9006"));
 
         ReminderService service = new ReminderService(client, pollStore);
         ReminderService.PollResponseStatus status = service.responseStatusForPoll(poll).block();
 
         assertThat(status).isNotNull();
-        assertThat(status.eligibleIds()).containsExactlyInAnyOrder("9001", "9002", "9003", "9004", "9005", "9006");
-        assertThat(status.responderIds()).containsExactlyInAnyOrder("9001", "9002", "9003", "9004", "9005");
-        assertThat(status.nonResponderIds()).containsExactly("9006");
-        assertThat(status.everyoneEligibleResponded()).isFalse();
+        assertThat(status.eligibleIds()).containsExactlyInAnyOrder("9001", "9002", "9003", "9004", "9005");
+        assertThat(status.nonResponderIds()).isEmpty();
+        assertThat(status.everyoneEligibleResponded()).isTrue();
+    }
+
+    @Test
+    void responseStatusForPoll_whenRoleScoped_channelMembersOnlyAndRoleFiltered() {
+        Poll poll = new Poll("poll-1d", "1001", "creator", List.of("2026-04-19"), Set.of("3001"), 0L);
+        poll.getSelections().get("2026-04-19").addAll(Set.of("9001", "9002"));
+
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        PollStore pollStore = mock(PollStore.class);
+
+        Member user1 = mock(Member.class);
+        Member user2 = mock(Member.class);
+        Member user3 = mock(Member.class);
+
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
+        when(channel.getMembers()).thenReturn(Flux.just(user1, user2, user3));
+
+        when(user1.isBot()).thenReturn(false);
+        when(user1.getId()).thenReturn(Snowflake.of("9001"));
+        when(user1.getRoleIds()).thenReturn(Set.of(Snowflake.of("3001")));
+
+        when(user2.isBot()).thenReturn(false);
+        when(user2.getId()).thenReturn(Snowflake.of("9002"));
+        when(user2.getRoleIds()).thenReturn(Set.of(Snowflake.of("3001")));
+
+        when(user3.isBot()).thenReturn(false);
+        when(user3.getId()).thenReturn(Snowflake.of("9003"));
+        when(user3.getRoleIds()).thenReturn(Set.of(Snowflake.of("3002")));
+
+        ReminderService service = new ReminderService(client, pollStore);
+        ReminderService.PollResponseStatus status = service.responseStatusForPoll(poll).block();
+
+        assertThat(status).isNotNull();
+        assertThat(status.eligibleIds()).containsExactlyInAnyOrder("9001", "9002");
+        assertThat(status.nonResponderIds()).isEmpty();
+        assertThat(status.everyoneEligibleResponded()).isTrue();
     }
 
     @Test

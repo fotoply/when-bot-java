@@ -9,6 +9,7 @@ import discord4j.core.object.entity.Member;
 import discord4j.rest.util.PermissionSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
@@ -70,7 +71,7 @@ class RemindCommandHandlerTest {
         handler.handle(event).subscribe();
 
         verify(reminderService).sendReminders(true, "2");
-        verify(event.reply().withEphemeral(true)).withContent("Reminder sweep completed. Poll batches reminded: 3");
+        verify(event).editReply("Reminder sweep completed. Poll batches reminded: 3");
     }
 
     private ChatInputInteractionEvent baseEvent(PermissionSet perms,
@@ -81,7 +82,11 @@ class RemindCommandHandlerTest {
 
         when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("2"));
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("123");
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("456")));
         when(event.getOptions()).thenReturn(options);
+        when(event.deferReply().withEphemeral(true).then(ArgumentMatchers.<Mono<Integer>>any()))
+                .thenAnswer(invocation -> invocation.getArgument(0));
         return event;
     }
 }
