@@ -4,9 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.fotoply.discord.ChannelConfigKeys;
 import dev.fotoply.discord.GlobalCommandRegistrar;
 import dev.fotoply.discord.InteractionIds;
-import dev.fotoply.discord.listeners.slash.SlashCommandHandler;
-import dev.fotoply.discord.service.ConfigService;
-import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.PollService;
 import dev.fotoply.discord.service.PollUpdateBatchService;
 import dev.fotoply.discord.service.ReadyNotificationService;
@@ -48,6 +45,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.ClassPathBeanDefinitionScanner;
+import org.springframework.core.type.filter.AssignableTypeFilter;
 import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -77,7 +77,6 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
-import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import discord4j.rest.RestClient;
 
 @Timeout(5)
@@ -934,49 +933,30 @@ class FullFlowTest {
     }
 
     private FlowRuntime createRuntime() {
-        ReadyNotificationService flowReadyService = new ReadyNotificationService(pollStore, reminderService, client);
-        SessionStore flowSessionStore = new SessionStore();
-        ConfigService configService = new ConfigService(pollStore);
-        PollService pollService = new PollService(pollStore, flowSessionStore, configService, flowReadyService);
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.getDefaultListableBeanFactory().registerSingleton("pollStore", pollStore);
+        context.getDefaultListableBeanFactory().registerSingleton("sessionStore", new SessionStore());
+        context.getDefaultListableBeanFactory().registerSingleton("gatewayDiscordClient", client);
         RestClient restClient = mock(RestClient.class);
-        GlobalCommandRegistrar globalCommandRegistrar = new GlobalCommandRegistrar(restClient);
-        PollUpdateBatchService pollUpdateBatchService = new PollUpdateBatchService(pollService, pollStore, attachmentService, client);
+        context.getDefaultListableBeanFactory().registerSingleton("restClient", restClient);
+        context.getDefaultListableBeanFactory().registerSingleton("pollAttachmentService", attachmentService);
 
-        List<SlashCommandHandler> slashHandlers = createSlashHandlers(pollService, configService, globalCommandRegistrar);
-        PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
-                pollService,
-                new PermissionService(),
-                pollUpdateBatchService
+        context.registerBean(GlobalCommandRegistrar.class);
+
+        ClassPathBeanDefinitionScanner scanner = new ClassPathBeanDefinitionScanner(context);
+        scanner.addExcludeFilter(new AssignableTypeFilter(PollAttachmentService.class));
+        scanner.scan(
+                "dev.fotoply.discord.service",
+                "dev.fotoply.discord.listeners",
+                "dev.fotoply.discord.listeners.slash"
         );
-        WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, attachmentService);
-        PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);
+        context.refresh();
 
-        SlashCommandListener listener = new SlashCommandListener(
-                client,
-                pollInteractionHandler,
-                whenSelectInteractionHandler,
-                pollReconciliationHandler,
-                slashHandlers,
-                true
-        );
-        assertThat(listener).isNotNull();
-        return new FlowRuntime(readyEvents, slashEvents, selectEvents, buttonEvents, messageEvents, flowReadyService, pollService, pollUpdateBatchService);
-    }
-
-    private List<SlashCommandHandler> createSlashHandlers(PollService pollService,
-                                                          ConfigService configService,
-                                                          GlobalCommandRegistrar globalCommandRegistrar) {
-        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
-            context.registerBean(ConfigService.class, () -> configService);
-            context.registerBean(PollService.class, () -> pollService);
-            context.registerBean(GlobalCommandRegistrar.class, () -> globalCommandRegistrar);
-            context.registerBean(PermissionService.class, PermissionService::new);
-            context.registerBean(ReminderService.class, () -> reminderService);
-            context.registerBean(PollAttachmentService.class, () -> attachmentService);
-            context.scan("dev.fotoply.discord.listeners.slash");
-            context.refresh();
-            return context.getBeanProvider(SlashCommandHandler.class).orderedStream().toList();
-        }
+        PollService pollService = context.getBean(PollService.class);
+        context.getBean(ReadyNotificationService.class);
+        context.getBean(PollUpdateBatchService.class);
+        context.getBean(SlashCommandListener.class);
+        return new FlowRuntime(context, readyEvents, slashEvents, selectEvents, buttonEvents, messageEvents, pollService);
     }
 
     private static ChatInputInteractionEvent pollListEvent() {
@@ -1301,20 +1281,18 @@ class FullFlowTest {
     }
 
     private record FlowRuntime(
+            AnnotationConfigApplicationContext context,
             Sinks.Many<ReadyEvent> readyEvents,
             Sinks.Many<ChatInputInteractionEvent> slashEvents,
             Sinks.Many<SelectMenuInteractionEvent> selectEvents,
             Sinks.Many<ButtonInteractionEvent> buttonEvents,
             Sinks.Many<MessageInteractionEvent> messageEvents,
-            ReadyNotificationService readyService,
-            PollService pollService,
-            PollUpdateBatchService pollUpdateBatchService
+            PollService pollService
     ) implements AutoCloseable {
 
         @Override
         public void close() {
-            readyService.stop();
-            pollUpdateBatchService.stop();
+            context.close();
         }
     }
 
