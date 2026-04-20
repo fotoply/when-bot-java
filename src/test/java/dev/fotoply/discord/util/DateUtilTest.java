@@ -29,7 +29,7 @@ class DateUtilTest {
     void dateLabel_labelAndDayShort_whenDateProvided_formatsWeekdayTitleCase() {
         assertThat(DateUtil.label("2026-04-20")).startsWith("Mon ");
         assertThat(DateUtil.dayShort(LocalDate.of(2026, 4, 21))).isEqualTo("Tue");
-        assertThat(DateUtil.dayMonthLabel("2026-04-20")).isEqualTo("Mon 04/20");
+        assertThat(DateUtil.dayMonthLabel("2026-04-20")).isEqualTo("Mon 20/04");
     }
 
     @Test

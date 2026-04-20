@@ -135,7 +135,7 @@ class PollRenderTest {
         String content = PollRender.buildContent(poll);
 
         assertThat(content).startsWith("Poll (closed)\n");
-        assertThat(content).contains("Sun 04/19:");
+        assertThat(content).contains("Sun 19/04:");
         assertThat(content).contains("Votes:");
         assertThat(content).doesNotContain("Poll (grid view)");
     }
@@ -148,8 +148,8 @@ class PollRenderTest {
 
         String content = PollRender.buildContent(poll);
 
-        assertThat(content).contains("⭐ Sun 04/19:");
-        assertThat(content).contains("- Mon 04/20:");
+        assertThat(content).contains("⭐ Sun 19/04:");
+        assertThat(content).contains("- Mon 20/04:");
     }
 
     @Test
@@ -206,7 +206,7 @@ class PollRenderTest {
 
         assertThat(rows).isNotEmpty();
         assertThat(rows.getFirst().getChildren().getFirst().getData().label().toString())
-                .contains("Sun 04/19")
+                .contains("Sun 19/04")
                 .doesNotContain("2026");
     }
 
