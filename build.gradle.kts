@@ -1,4 +1,13 @@
-import java.io.StringReader
+import org.jacoco.core.analysis.Analyzer
+import org.jacoco.core.analysis.CoverageBuilder
+import org.jacoco.core.analysis.IClassCoverage
+import org.jacoco.core.tools.ExecFileLoader
+
+buildscript {
+    dependencies {
+        classpath("org.jacoco:org.jacoco.core:0.8.13")
+    }
+}
 
 plugins {
     java
@@ -56,32 +65,30 @@ tasks.jacocoTestReport {
     }
 }
 
+fun Project.analyzedMainClassCoverage(): List<IClassCoverage> {
+    val execFile = layout.buildDirectory.file("jacoco/test.exec").get().asFile
+    if (!execFile.exists()) {
+        throw GradleException("JaCoCo exec data not found at: ${execFile.absolutePath}")
+    }
+
+    val classDirs = sourceSets.main.get().output.classesDirs.files.filter { it.exists() }
+    if (classDirs.isEmpty()) {
+        throw GradleException("No compiled main classes found. Run ./gradlew classes first.")
+    }
+
+    val execLoader = ExecFileLoader().apply { load(execFile) }
+    val coverageBuilder = CoverageBuilder()
+    val analyzer = Analyzer(execLoader.executionDataStore, coverageBuilder)
+    classDirs.forEach { analyzer.analyzeAll(it) }
+    return coverageBuilder.classes.toList()
+}
+
 tasks.register("jacocoClassCoverageTable") {
     group = "verification"
     description = "Print per-class JaCoCo line/branch coverage table sorted by line coverage."
     dependsOn(tasks.jacocoTestReport)
 
     doLast {
-        val reportFile = layout.buildDirectory.file("reports/jacoco/test/jacocoTestReport.xml").get().asFile
-        if (!reportFile.exists()) {
-            throw GradleException("JaCoCo XML report not found at: ${reportFile.absolutePath}")
-        }
-
-        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
-            setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-            setFeature("http://xml.org/sax/features/external-general-entities", false)
-            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-            setFeature("http://apache.org/xml/features/disallow-doctype-decl", false)
-            isXIncludeAware = false
-            isExpandEntityReferences = false
-        }
-
-        val documentBuilder = factory.newDocumentBuilder().apply {
-            setEntityResolver { _, _ -> org.xml.sax.InputSource(StringReader("")) }
-        }
-        val document = documentBuilder.parse(reportFile)
-        val classNodes = document.getElementsByTagName("class")
-
         data class CoverageRow(
             val className: String,
             val linePct: Double,
@@ -98,33 +105,15 @@ tasks.register("jacocoClassCoverageTable") {
         }
 
         val rows = mutableListOf<CoverageRow>()
-
-        for (i in 0 until classNodes.length) {
-            val classNode = classNodes.item(i) as org.w3c.dom.Element
-            val className = classNode.getAttribute("name")
-
-            val counters = classNode.getElementsByTagName("counter")
-            var lineCovered = 0
-            var lineMissed = 0
-            var branchCovered = 0
-            var branchMissed = 0
-
-            for (j in 0 until counters.length) {
-                val counter = counters.item(j) as org.w3c.dom.Element
-                when (counter.getAttribute("type")) {
-                    "LINE" -> {
-                        lineCovered = counter.getAttribute("covered").toInt()
-                        lineMissed = counter.getAttribute("missed").toInt()
-                    }
-                    "BRANCH" -> {
-                        branchCovered = counter.getAttribute("covered").toInt()
-                        branchMissed = counter.getAttribute("missed").toInt()
-                    }
-                }
-            }
+        val classes = project.analyzedMainClassCoverage()
+        classes.forEach { klass ->
+            val lineCovered = klass.lineCounter.coveredCount
+            val lineMissed = klass.lineCounter.missedCount
+            val branchCovered = klass.branchCounter.coveredCount
+            val branchMissed = klass.branchCounter.missedCount
 
             rows += CoverageRow(
-                className = className,
+                className = klass.name,
                 linePct = percent(lineCovered, lineMissed),
                 lineCovered = lineCovered,
                 lineMissed = lineMissed,
@@ -148,6 +137,83 @@ tasks.register("jacocoClassCoverageTable") {
                     row.branchPct,
                     row.branchCovered,
                     row.branchMissed
+                )
+            )
+        }
+    }
+}
+
+tasks.register("jacocoUncoveredLinesForClass") {
+    group = "verification"
+    description = "Print uncovered JaCoCo source lines for one class. Use -PclassName=<fqcn|slash-name>."
+    dependsOn(tasks.jacocoTestReport)
+
+    doLast {
+        val requestedClass = (findProperty("className") as String?)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw GradleException(
+                "Missing required -PclassName. Example: ./gradlew jacocoUncoveredLinesForClass -PclassName=dev.fotoply.discord.listeners.PollInteractionHandler"
+            )
+
+        val normalizedClassName = requestedClass.replace('.', '/')
+        val allClasses = project.analyzedMainClassCoverage()
+        val targetClass = allClasses.firstOrNull { it.name == normalizedClassName }
+        if (targetClass == null) {
+            val hint = allClasses
+                .map { it.name }
+                .filter { it.contains(normalizedClassName.substringAfterLast('/')) }
+                .sorted()
+                .take(8)
+            val hintText = if (hint.isEmpty()) "(no close matches)" else hint.joinToString(", ")
+            throw GradleException("Class '$requestedClass' not found in JaCoCo report. Close matches: $hintText")
+        }
+
+        data class UncoveredLine(
+            val lineNumber: Int,
+            val missedInstructions: Int,
+            val coveredInstructions: Int,
+            val missedBranches: Int,
+            val coveredBranches: Int
+        )
+
+        val uncovered = mutableListOf<UncoveredLine>()
+        for (lineNumber in targetClass.firstLine..targetClass.lastLine) {
+            val lineCoverage = targetClass.getLine(lineNumber)
+            val missedInstructions = lineCoverage.instructionCounter.missedCount
+            val coveredInstructions = lineCoverage.instructionCounter.coveredCount
+            val missedBranches = lineCoverage.branchCounter.missedCount
+            val coveredBranches = lineCoverage.branchCounter.coveredCount
+
+            if (missedInstructions > 0 || missedBranches > 0) {
+                uncovered += UncoveredLine(
+                    lineNumber = lineNumber,
+                    missedInstructions = missedInstructions,
+                    coveredInstructions = coveredInstructions,
+                    missedBranches = missedBranches,
+                    coveredBranches = coveredBranches
+                )
+            }
+        }
+
+        logger.lifecycle("Class: ${targetClass.name}")
+        logger.lifecycle("Source: ${targetClass.sourceFileName ?: "(unknown)"}")
+        if (uncovered.isEmpty()) {
+            logger.lifecycle("No uncovered lines found for this class.")
+            return@doLast
+        }
+
+        logger.lifecycle(String.format("%-8s %-5s %-5s %-5s %-5s", "Line", "MI", "CI", "MB", "CB"))
+        logger.lifecycle("-".repeat(34))
+        uncovered.sortedBy { it.lineNumber }.forEach { row ->
+            logger.lifecycle(
+                String.format(
+                    "%-8d %-5d %-5d %-5d %-5d",
+                    row.lineNumber,
+                    row.missedInstructions,
+                    row.coveredInstructions,
+                    row.missedBranches,
+                    row.coveredBranches
                 )
             )
         }
