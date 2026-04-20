@@ -5,9 +5,6 @@ import dev.fotoply.discord.ChannelConfigKeys;
 import dev.fotoply.discord.GlobalCommandRegistrar;
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PollService;
-import dev.fotoply.discord.service.PollUpdateBatchService;
-import dev.fotoply.discord.service.ReadyNotificationService;
-import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
 import dev.fotoply.discord.store.SessionStore;
@@ -83,8 +80,6 @@ import discord4j.rest.RestClient;
 class FullFlowTest {
 
     private PollStore pollStore;
-    private ReminderService reminderService;
-    private ReadyNotificationService readyNotificationService;
     private GatewayDiscordClient client;
     private PollAttachmentService attachmentService;
     private Path tempDbPath;
@@ -106,14 +101,11 @@ class FullFlowTest {
         buttonEvents = Sinks.many().multicast().onBackpressureBuffer();
         messageEvents = Sinks.many().multicast().onBackpressureBuffer();
         wireFakeDiscordClient();
-        reminderService = new ReminderService(client, pollStore);
-        readyNotificationService = new ReadyNotificationService(pollStore, reminderService, client);
         attachmentService = spy(new PollAttachmentService());
     }
 
     @AfterEach
     void tearDown() throws Exception {
-        readyNotificationService.stop();
         pollStore.close();
         System.clearProperty("WHEN_DB_PATH");
         Files.deleteIfExists(tempDbPath);
@@ -148,26 +140,28 @@ class FullFlowTest {
     @Test
     void buttonClose_closeAction_whenRequesterIsNotCreatorAndNotAdmin_repliesWithAuthorizationError() throws Exception {
         Poll poll = pollStore.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
-        ButtonInteractionEvent event = SlashCommandListenerFixtures.closeButtonEvent(poll.getId(), "user-x", PermissionSet.none());
-        SlashCommandListener listener = newListener();
+        ButtonInteractionEvent event = closeButtonEvent(poll.getId(), "user-x", PermissionSet.none());
+        FlowRuntime runtime = createRuntime();
 
-        listener.handleButton(event).subscribe();
+        runtime.buttonEvents.tryEmitNext(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Only poll creator or admin can close this poll.");
+        runtime.close();
     }
 
     @Test
     void buttonClose_closeAction_whenAdminClosesPoll_cancelsPendingReadyAndAttemptsRefresh() throws Exception {
         PermissionSet admin = PermissionSet.of(Permission.ADMINISTRATOR);
         Poll poll = pollStore.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
-        ButtonInteractionEvent event = SlashCommandListenerFixtures.closeButtonEvent(poll.getId(), "admin-user", admin);
-        SlashCommandListener listener = newListener();
+        ButtonInteractionEvent event = closeButtonEvent(poll.getId(), "admin-user", admin);
+        FlowRuntime runtime = createRuntime();
 
-        listener.handleButton(event).subscribe();
+        runtime.buttonEvents.tryEmitNext(event);
 
         assertThat(pollStore.findById(poll.getId())).isPresent();
         assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isTrue();
         verify(event).deferEdit();
+        runtime.close();
     }
 
     @Test
@@ -484,7 +478,7 @@ class FullFlowTest {
             when(editMono.withAttachmentsOrNull(anyList())).thenReturn(editMono);
             when(editMono.then()).thenReturn(Mono.empty());
 
-            ButtonInteractionEvent closeEvent = SlashCommandListenerFixtures.closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
+            ButtonInteractionEvent closeEvent = closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
             InteractionCallbackSpecDeferEditMono closeDeferMono = mock(InteractionCallbackSpecDeferEditMono.class);
             when(closeEvent.deferEdit()).thenReturn(closeDeferMono);
             when(closeDeferMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -721,7 +715,7 @@ class FullFlowTest {
             List<String> dates = List.of("2026-09-11", "2026-09-12");
             Poll poll = createPollThroughWhenFlow(runtime, creatorId, channelId, dates.getFirst(), dates.get(1), "93012");
 
-            ButtonInteractionEvent closeEvent = SlashCommandListenerFixtures.closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
+            ButtonInteractionEvent closeEvent = closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
             InteractionCallbackSpecDeferEditMono closeDeferMono = mock(InteractionCallbackSpecDeferEditMono.class);
             when(closeEvent.deferEdit()).thenReturn(closeDeferMono);
             when(closeDeferMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -908,7 +902,7 @@ class FullFlowTest {
             String creatorId = "view-creator";
             Poll poll = createPollThroughWhenFlow(runtime, creatorId, channelId, "2026-10-11", "2026-10-12", "94012");
 
-            ButtonInteractionEvent closeEvent = SlashCommandListenerFixtures.closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
+            ButtonInteractionEvent closeEvent = closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
             InteractionCallbackSpecDeferEditMono closeDeferMono = mock(InteractionCallbackSpecDeferEditMono.class);
             when(closeEvent.deferEdit()).thenReturn(closeDeferMono);
             when(closeDeferMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
@@ -935,7 +929,7 @@ class FullFlowTest {
     private FlowRuntime createRuntime() {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getDefaultListableBeanFactory().registerSingleton("pollStore", pollStore);
-        context.getDefaultListableBeanFactory().registerSingleton("sessionStore", new SessionStore());
+        context.registerBean(SessionStore.class, SessionStore::new);
         context.getDefaultListableBeanFactory().registerSingleton("gatewayDiscordClient", client);
         RestClient restClient = mock(RestClient.class);
         context.getDefaultListableBeanFactory().registerSingleton("restClient", restClient);
@@ -953,9 +947,6 @@ class FullFlowTest {
         context.refresh();
 
         PollService pollService = context.getBean(PollService.class);
-        context.getBean(ReadyNotificationService.class);
-        context.getBean(PollUpdateBatchService.class);
-        context.getBean(SlashCommandListener.class);
         return new FlowRuntime(context, readyEvents, slashEvents, selectEvents, buttonEvents, messageEvents, pollService);
     }
 
@@ -1296,13 +1287,15 @@ class FullFlowTest {
         }
     }
 
-    private SlashCommandListener newListener() {
-        return SlashCommandListenerTestFactory.create(
-                pollStore,
-                new SessionStore(),
-                reminderService,
-                readyNotificationService
-        );
+    static ButtonInteractionEvent closeButtonEvent(String pollId, String userId, PermissionSet permissions) {
+        ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+        Member member = mock(Member.class);
+        when(member.getBasePermissions()).thenReturn(Mono.just(permissions));
+
+        when(event.getCustomId()).thenReturn(InteractionIds.CLOSE_PREFIX + pollId);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        return event;
     }
 }
 
