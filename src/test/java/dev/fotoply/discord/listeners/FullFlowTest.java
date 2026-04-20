@@ -16,22 +16,19 @@ import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
 import discord4j.core.event.domain.interaction.MessageInteractionEvent;
 import discord4j.core.event.domain.interaction.SelectMenuInteractionEvent;
 import discord4j.core.event.domain.lifecycle.ReadyEvent;
+import discord4j.core.object.command.ApplicationCommandInteractionOption;
+import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
 import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.Button;
 import discord4j.core.object.component.SelectMenu;
-import discord4j.core.object.command.ApplicationCommandInteractionOption;
-import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
 import discord4j.core.object.entity.Guild;
 import discord4j.core.object.entity.Member;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.Role;
-import discord4j.core.object.entity.channel.MessageChannel;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
-import discord4j.core.spec.InteractionApplicationCommandCallbackReplyMono;
-import discord4j.core.spec.InteractionCallbackSpecDeferEditMono;
-import discord4j.core.spec.InteractionReplyEditMono;
-import discord4j.core.spec.MessageCreateMono;
-import discord4j.core.spec.MessageEditMono;
+import discord4j.core.object.entity.channel.MessageChannel;
+import discord4j.core.spec.*;
+import discord4j.rest.RestClient;
 import discord4j.rest.util.Permission;
 import discord4j.rest.util.PermissionSet;
 import org.junit.jupiter.api.AfterEach;
@@ -51,30 +48,14 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Operators;
 import reactor.core.publisher.Sinks;
 
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.Set;
-import java.util.function.Function;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.*;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.timeout;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-import discord4j.rest.RestClient;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 @Timeout(5)
 class FullFlowTest {
@@ -458,8 +439,6 @@ class FullFlowTest {
         System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "0");
         FlowRuntime runtime = null;
         try {
-            doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
-
             runtime = createRuntime();
 
             String channelId = "93101";
@@ -661,8 +640,6 @@ class FullFlowTest {
         System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "0");
         FlowRuntime runtime = null;
         try {
-            doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
-
             runtime = createRuntime();
 
             String channelId = "93001";
@@ -705,8 +682,6 @@ class FullFlowTest {
     void pollControls_closePoll_thenLaterVotesAreRejected() throws Exception {
         FlowRuntime runtime = null;
         try {
-            doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
-
             runtime = createRuntime();
 
             String channelId = "93011";
@@ -845,8 +820,6 @@ class FullFlowTest {
         System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "0");
         FlowRuntime runtime = null;
         try {
-            doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
-
             runtime = createRuntime();
 
             String channelId = "94001";
@@ -894,8 +867,6 @@ class FullFlowTest {
     void pollViewToggle_whenPollIsClosed_returnsExplicitError() throws Exception {
         FlowRuntime runtime = null;
         try {
-            doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
-
             runtime = createRuntime();
 
             String channelId = "94011";
