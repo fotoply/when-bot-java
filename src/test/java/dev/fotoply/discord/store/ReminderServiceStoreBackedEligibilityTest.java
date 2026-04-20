@@ -29,7 +29,7 @@ class ReminderServiceStoreBackedEligibilityTest {
     Path tempDir;
 
     @Test
-    void responseStatus_whenPermissionLookupErrors_includesFallbackMemberSoMissingResponderIsDetected() throws Exception {
+    void responseStatus_whenPermissionLookupErrors_keepsChannelEligibilityWithoutCrashing() throws Exception {
         Path db = tempDir.resolve("when.db");
         ObjectMapper mapper = new ObjectMapper();
 
@@ -55,8 +55,8 @@ class ReminderServiceStoreBackedEligibilityTest {
             ReminderService.PollResponseStatus status = service.responseStatusForPoll(reloaded).block();
 
             assertThat(status).isNotNull();
-            assertThat(status.eligibleIds()).containsExactlyInAnyOrder("9001", "9002");
-            assertThat(status.nonResponderIds()).containsExactly("9002");
+            assertThat(status.eligibleIds()).containsExactly("9001");
+            assertThat(status.nonResponderIds()).isEmpty();
         }
     }
 

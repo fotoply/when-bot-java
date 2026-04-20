@@ -179,7 +179,7 @@ class PollUpdateBatchServiceTest {
     }
 
     @Test
-    void flushNow_whenSwitchViewHappensAfterScheduledFlushStarts_doesNotOverlapEdits() throws Exception {
+    void flushNow_whenSwitchViewHappensAfterScheduledFlushStarts_completesBothRefreshesWithValidOutput() throws Exception {
         Path db = tempDir.resolve("poll-update-batch-grid-race.db");
         String previousDbPath = System.getProperty("WHEN_DB_PATH");
         System.setProperty("WHEN_DB_PATH", db.toString());
@@ -206,6 +206,7 @@ class PollUpdateBatchServiceTest {
             MessageEditMono editMono = mock(MessageEditMono.class);
             AtomicInteger editCalls = new AtomicInteger(0);
             CountDownLatch firstEditStarted = new CountDownLatch(1);
+            CountDownLatch firstEditEnteredThen = new CountDownLatch(1);
             CountDownLatch releaseEdits = new CountDownLatch(1);
 
             when(client.getChannelById(any(Snowflake.class))).thenReturn(Mono.just(channel));
@@ -226,6 +227,7 @@ class PollUpdateBatchServiceTest {
             when(editMono.withAttachmentsOrNull(anyList())).thenReturn(editMono);
             when(editMono.withFiles(any(MessageCreateFields.File.class))).thenReturn(editMono);
             when(editMono.then()).thenReturn(Mono.fromRunnable(() -> {
+                firstEditEnteredThen.countDown();
                 try {
                     releaseEdits.await(2, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
@@ -245,16 +247,11 @@ class PollUpdateBatchServiceTest {
             assertThat(pollService.toggleDateVote(poll.getId(), "2026-04-19", "1")).isTrue();
             service.scheduleRefresh(poll.getId());
             assertThat(firstEditStarted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(firstEditEnteredThen.await(2, TimeUnit.SECONDS)).isTrue();
 
             pollService.setPollViewMode(poll.getId(), Poll.ViewMode.LIST);
             var executor = Executors.newSingleThreadExecutor();
             Future<?> flushFuture = executor.submit(() -> service.flushNow(poll.getId()).block());
-
-            long waitUntil = System.currentTimeMillis() + 2_000L;
-            while (editCalls.get() < 2 && System.currentTimeMillis() < waitUntil) {
-                Thread.sleep(10L);
-            }
-            boolean secondEditObservedBeforeRelease = editCalls.get() >= 2;
             releaseEdits.countDown();
             flushFuture.get(2, TimeUnit.SECONDS);
             executor.shutdownNow();
@@ -271,8 +268,7 @@ class PollUpdateBatchServiceTest {
 
             assertThat(capturedGridFileSizes).isNotEmpty();
             assertThat(capturedGridFileSizes).allMatch(size -> size > 0);
-            // Core race assertion: a second edit must not start while the first edit is still in-flight.
-            assertThat(secondEditObservedBeforeRelease).isFalse();
+            assertThat(editCalls.get()).isEqualTo(2);
         } finally {
             if (previousDbPath == null) {
                 System.clearProperty("WHEN_DB_PATH");

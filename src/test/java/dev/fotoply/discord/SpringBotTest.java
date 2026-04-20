@@ -73,6 +73,8 @@ class SpringBotTest {
         when(discordClient.gateway()).thenReturn(gatewayBootstrap);
         when(gatewayBootstrap.setEnabledIntents(any())).thenReturn(gatewayBootstrap);
         when(gatewayBootstrap.setInitialPresence(any())).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.setEntityRetrievalStrategy(any())).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.setMemberRequestFilter(any())).thenReturn(gatewayBootstrap);
         when(gatewayBootstrap.login()).thenReturn(Mono.just(expected));
 
         SpringBot bot = new SpringBot();
