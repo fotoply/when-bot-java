@@ -4,11 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.fotoply.discord.ChannelConfigKeys;
 import dev.fotoply.discord.GlobalCommandRegistrar;
 import dev.fotoply.discord.InteractionIds;
-import dev.fotoply.discord.listeners.slash.ConfigCommandHandler;
-import dev.fotoply.discord.listeners.slash.PollCommandHandler;
-import dev.fotoply.discord.listeners.slash.RemindCommandHandler;
 import dev.fotoply.discord.listeners.slash.SlashCommandHandler;
-import dev.fotoply.discord.listeners.slash.WhenCommandHandler;
 import dev.fotoply.discord.service.ConfigService;
 import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.PollService;
@@ -81,6 +77,8 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import discord4j.rest.RestClient;
 
 @Timeout(5)
 class FullFlowTest {
@@ -91,6 +89,11 @@ class FullFlowTest {
     private GatewayDiscordClient client;
     private PollAttachmentService attachmentService;
     private Path tempDbPath;
+    private Sinks.Many<ReadyEvent> readyEvents;
+    private Sinks.Many<ChatInputInteractionEvent> slashEvents;
+    private Sinks.Many<SelectMenuInteractionEvent> selectEvents;
+    private Sinks.Many<ButtonInteractionEvent> buttonEvents;
+    private Sinks.Many<MessageInteractionEvent> messageEvents;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -98,6 +101,12 @@ class FullFlowTest {
         System.setProperty("WHEN_DB_PATH", tempDbPath.toString());
         pollStore = new PollStore(new ObjectMapper().findAndRegisterModules());
         client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        readyEvents = Sinks.many().multicast().onBackpressureBuffer();
+        slashEvents = Sinks.many().multicast().onBackpressureBuffer();
+        selectEvents = Sinks.many().multicast().onBackpressureBuffer();
+        buttonEvents = Sinks.many().multicast().onBackpressureBuffer();
+        messageEvents = Sinks.many().multicast().onBackpressureBuffer();
+        wireFakeDiscordClient();
         reminderService = new ReminderService(client, pollStore);
         readyNotificationService = new ReadyNotificationService(pollStore, reminderService, client);
         attachmentService = spy(new PollAttachmentService());
@@ -111,6 +120,30 @@ class FullFlowTest {
         Files.deleteIfExists(tempDbPath);
         Files.deleteIfExists(tempDbPath.resolveSibling(tempDbPath.getFileName() + "-wal"));
         Files.deleteIfExists(tempDbPath.resolveSibling(tempDbPath.getFileName() + "-shm"));
+    }
+
+    private void wireFakeDiscordClient() {
+        when(client.getChannelById(any(Snowflake.class))).thenReturn(Mono.empty());
+        when(client.on(eq(ReadyEvent.class), any(Function.class))).thenAnswer(invocation -> {
+            Function<ReadyEvent, Publisher<?>> handler = invocation.getArgument(1);
+            return readyEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
+        });
+        when(client.on(eq(ChatInputInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
+            Function<ChatInputInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
+            return slashEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
+        });
+        when(client.on(eq(SelectMenuInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
+            Function<SelectMenuInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
+            return selectEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
+        });
+        when(client.on(eq(ButtonInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
+            Function<ButtonInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
+            return buttonEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
+        });
+        when(client.on(eq(MessageInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
+            Function<MessageInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
+            return messageEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
+        });
     }
 
     @Test
@@ -140,61 +173,18 @@ class FullFlowTest {
 
     @Test
     @SuppressWarnings({"unchecked", "rawtypes"})
-    void highLevelWhenFlow_afterStartup_createsPollAndBuildsExpectedMessages() throws Exception {
-        Sinks.Many<ReadyEvent> readyEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<ChatInputInteractionEvent> slashEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<SelectMenuInteractionEvent> selectEvents = Sinks.many().multicast().onBackpressureBuffer();
-
+    void highLevelWhenFlow_afterStartup_createsPollAndBuildsExpectedMessages() {
         ReadyEvent readyEvent = mock(ReadyEvent.class);
         when(readyEvent.getClient()).thenReturn(client);
+        FlowRuntime runtime = createRuntime();
 
-        ReadyNotificationService flowReadyService = new ReadyNotificationService(pollStore, reminderService, client);
-        when(client.getChannelById(any(Snowflake.class))).thenReturn(Mono.empty());
-
-        when(client.on(eq(ReadyEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ReadyEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return readyEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ChatInputInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ChatInputInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return slashEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(SelectMenuInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<SelectMenuInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return selectEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ButtonInteractionEvent.class), any(Function.class))).thenReturn(Flux.empty());
-        when(client.on(eq(MessageInteractionEvent.class), any(Function.class))).thenReturn(Flux.empty());
-
-        SessionStore flowSessionStore = new SessionStore();
-        ConfigService configService = new ConfigService(pollStore);
-        PollService pollService = new PollService(pollStore, flowSessionStore, configService, flowReadyService);
-        PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
-                pollService,
-                new PermissionService(),
-                mock(PollUpdateBatchService.class)
-        );
-        WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, attachmentService);
-        PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);
-        List<SlashCommandHandler> slashHandlers = List.of(new WhenCommandHandler(pollService));
-
-        SlashCommandListener flowListener = new SlashCommandListener(
-                client,
-                pollInteractionHandler,
-                whenSelectInteractionHandler,
-                pollReconciliationHandler,
-                slashHandlers,
-                true
-        );
-        assertThat(flowListener).isNotNull();
-
-        readyEvents.tryEmitNext(readyEvent);
+        runtime.readyEvents().tryEmitNext(readyEvent);
         assertThat(pollStore.openPolls()).isEmpty();
 
         String userId = "flow-user";
         String roleId = "777";
         String channelId = "9001";
-        List<String> upcoming = pollService.listUpcomingUtcDates(5);
+        List<String> upcoming = runtime.pollService().listUpcomingUtcDates(5);
         String firstDate = upcoming.getFirst();
         String lastDate = upcoming.get(1);
 
@@ -203,7 +193,7 @@ class FullFlowTest {
         when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of(roleId)));
 
-        slashEvents.tryEmitNext(slashWhen);
+        runtime.slashEvents().tryEmitNext(slashWhen);
 
         ArgumentCaptor<List> setupComponentsCaptor = ArgumentCaptor.forClass(List.class);
         verify(slashWhen.reply().withEphemeral(true).withContent("Select a date range"), timeout(1000))
@@ -221,7 +211,7 @@ class FullFlowTest {
         when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(firstSelect.getValues()).thenReturn(List.of(firstDate));
 
-        selectEvents.tryEmitNext(firstSelect);
+        runtime.selectEvents().tryEmitNext(firstSelect);
 
         ArgumentCaptor<List> firstSelectComponentsCaptor = ArgumentCaptor.forClass(List.class);
         verify(firstSelect.edit().withContent("Select a date range"), timeout(1000))
@@ -249,7 +239,7 @@ class FullFlowTest {
         when(channel.createMessage(anyString())).thenReturn(createMono);
         when(createMono.withComponents(anyList())).thenReturn(createMono);
 
-        selectEvents.tryEmitNext(lastSelect);
+        runtime.selectEvents().tryEmitNext(lastSelect);
 
         ArgumentCaptor<String> pollContentCaptor = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<List> pollComponentsCaptor = ArgumentCaptor.forClass(List.class);
@@ -268,65 +258,20 @@ class FullFlowTest {
         assertThat(((Button) pollRows.get(1).getChildren().getFirst()).getCustomId())
                 .startsWith(InteractionIds.TOGGLE_ALL_PREFIX);
 
-        flowReadyService.stop();
-
+        runtime.close();
     }
 
     @Test
-    @SuppressWarnings({"unchecked", "rawtypes"})
     void highLevelWhenFlow_withoutRoleOption_createsPollWithoutRoleMentionPrefix() {
-        Sinks.Many<ReadyEvent> readyEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<ChatInputInteractionEvent> slashEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<SelectMenuInteractionEvent> selectEvents = Sinks.many().multicast().onBackpressureBuffer();
-
         ReadyEvent readyEvent = mock(ReadyEvent.class);
         when(readyEvent.getClient()).thenReturn(client);
+        FlowRuntime runtime = createRuntime();
 
-        ReadyNotificationService flowReadyService = new ReadyNotificationService(pollStore, reminderService, client);
-        when(client.getChannelById(any(Snowflake.class))).thenReturn(Mono.empty());
-
-        when(client.on(eq(ReadyEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ReadyEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return readyEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ChatInputInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ChatInputInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return slashEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(SelectMenuInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<SelectMenuInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return selectEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ButtonInteractionEvent.class), any(Function.class))).thenReturn(Flux.empty());
-        when(client.on(eq(MessageInteractionEvent.class), any(Function.class))).thenReturn(Flux.empty());
-
-        SessionStore flowSessionStore = new SessionStore();
-        ConfigService configService = new ConfigService(pollStore);
-        PollService pollService = new PollService(pollStore, flowSessionStore, configService, flowReadyService);
-        PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
-                pollService,
-                new PermissionService(),
-                mock(PollUpdateBatchService.class)
-        );
-        WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, attachmentService);
-        PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);
-        List<SlashCommandHandler> slashHandlers = List.of(new WhenCommandHandler(pollService));
-
-        SlashCommandListener flowListener = new SlashCommandListener(
-                client,
-                pollInteractionHandler,
-                whenSelectInteractionHandler,
-                pollReconciliationHandler,
-                slashHandlers,
-                true
-        );
-        assertThat(flowListener).isNotNull();
-
-        readyEvents.tryEmitNext(readyEvent);
+        runtime.readyEvents().tryEmitNext(readyEvent);
 
         String userId = "flow-user-no-role";
         String channelId = "9002";
-        List<String> upcoming = pollService.listUpcomingUtcDates(5);
+        List<String> upcoming = runtime.pollService().listUpcomingUtcDates(5);
         String firstDate = upcoming.getFirst();
         String lastDate = upcoming.get(1);
 
@@ -335,13 +280,13 @@ class FullFlowTest {
         when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
 
-        slashEvents.tryEmitNext(slashWhen);
+        runtime.slashEvents().tryEmitNext(slashWhen);
 
         SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
         when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(firstSelect.getValues()).thenReturn(List.of(firstDate));
-        selectEvents.tryEmitNext(firstSelect);
+        runtime.selectEvents().tryEmitNext(firstSelect);
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         MessageChannel channel = mock(MessageChannel.class);
@@ -361,7 +306,7 @@ class FullFlowTest {
         when(channel.createMessage(anyString())).thenReturn(createMono);
         when(createMono.withComponents(anyList())).thenReturn(createMono);
 
-        selectEvents.tryEmitNext(lastSelect);
+        runtime.selectEvents().tryEmitNext(lastSelect);
 
         ArgumentCaptor<String> pollContentCaptor = ArgumentCaptor.forClass(String.class);
         verify(channel, timeout(1000)).createMessage(pollContentCaptor.capture());
@@ -371,12 +316,12 @@ class FullFlowTest {
                 .doesNotContain("<@&")
                 .contains("Votes: (none)");
 
-        flowReadyService.stop();
+        runtime.close();
     }
 
     @Test
     void pollList_afterTwoPollsCreated_rendersNewestFirst() throws Exception {
-        FlowRuntime runtime = newRuntime(client);
+        FlowRuntime runtime = createRuntime();
 
         Poll older = createPollThroughWhenFlow(runtime, "poll-list-user-old", "91001", "2026-05-01", "2026-05-02");
         Thread.sleep(2);
@@ -394,12 +339,12 @@ class FullFlowTest {
         assertThat(content).contains("#" + older.getId() + " in <#91001>");
         assertThat(content.indexOf(newer.getId())).isLessThan(content.indexOf(older.getId()));
 
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
     void pollList_whenNoOpenPolls_returnsEmptyStateMessage() {
-        FlowRuntime runtime = newRuntime(client);
+        FlowRuntime runtime = createRuntime();
 
         ChatInputInteractionEvent event = pollListEvent();
         runtime.slashEvents().tryEmitNext(event);
@@ -408,13 +353,12 @@ class FullFlowTest {
         verify(event.reply().withEphemeral(true), timeout(1000)).withContent(replyCaptor.capture());
         assertThat(replyCaptor.getValue()).isEqualTo("No open polls.");
 
-        runtime.readyService().stop();
-        runtime.pollUpdateBatchService().stop();
+        runtime.close();
     }
 
     @Test
     void configDefaultRole_setShowAndClear_persistsAcrossSlashFlow() {
-        FlowRuntime runtime = newRuntimeWithConfig(client);
+        FlowRuntime runtime = createRuntime();
 
         ChatInputInteractionEvent setEvent = configDefaultRoleEvent("set", "8888", "config-user", "92011");
         runtime.slashEvents().tryEmitNext(setEvent);
@@ -434,12 +378,12 @@ class FullFlowTest {
         runtime.slashEvents().tryEmitNext(showAfterClearEvent);
         verify(showAfterClearEvent.reply().withEphemeral(true), timeout(1000)).withContent("Default role is not set.");
 
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
     void configReminders_setAndShow_persistsEnabledIntervalAndStartTime() {
-        FlowRuntime runtime = newRuntimeWithConfig(client);
+        FlowRuntime runtime = createRuntime();
 
         ChatInputInteractionEvent setEvent = configRemindersEvent("set", false, 12L, "08:00", "config-user", "92012");
         runtime.slashEvents().tryEmitNext(setEvent);
@@ -454,12 +398,12 @@ class FullFlowTest {
                 "Reminders config:\n- enabled: false\n- intervalHours: 12\n- startTime: 08:00"
         );
 
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
     void configReady_setAndShow_persistsDelayParsingAndEnabledFlag() {
-        FlowRuntime runtime = newRuntimeWithConfig(client);
+        FlowRuntime runtime = createRuntime();
 
         ChatInputInteractionEvent setEvent = configReadyEvent("set", true, "5m", "config-user", "92013");
         runtime.slashEvents().tryEmitNext(setEvent);
@@ -473,12 +417,12 @@ class FullFlowTest {
                 "Ready config:\n- enabled: true\n- delayMs: 300000"
         );
 
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
     void pollRepost_whenDestinationProvided_repostsPollAndDeletesOldMessage() throws Exception {
-        FlowRuntime runtime = newRuntime(client);
+        FlowRuntime runtime = createRuntime();
 
         String sourceChannelId = "93021";
         String destinationChannelId = "93022";
@@ -512,7 +456,7 @@ class FullFlowTest {
 
         verify(oldMessage, timeout(1000)).delete();
 
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
@@ -523,7 +467,7 @@ class FullFlowTest {
         try {
             doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
 
-                runtime = newRuntimeWithRefresh(client);
+            runtime = createRuntime();
 
             String channelId = "93101";
             String creatorId = "creator-reopen";
@@ -556,8 +500,7 @@ class FullFlowTest {
             awaitPollClosedState(poll.getId(), false);
         } finally {
             if (runtime != null) {
-                runtime.readyService().stop();
-                runtime.pollUpdateBatchService().stop();
+                runtime.close();
             }
             if (previousDelay == null) {
                 System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
@@ -634,7 +577,7 @@ class FullFlowTest {
 
     @Test
     void whenFlow_reversedLastDate_repliesWithValidationError() {
-        FlowRuntime runtime = newRuntime(client);
+        FlowRuntime runtime = createRuntime();
 
         ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
         when(slashWhen.getCommandName()).thenReturn("when");
@@ -655,45 +598,16 @@ class FullFlowTest {
         runtime.selectEvents().tryEmitNext(lastSelect);
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("Last date must be on or after first date.");
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
     void pollVoting_threePeopleAcrossFiveDays_starsOnlyDaysWithAllVoters() throws Exception {
         String previousDelay = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
         System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "0");
-        PollUpdateBatchService pollUpdateBatchService = null;
+        FlowRuntime runtime = null;
         try {
-            Sinks.Many<ButtonInteractionEvent> buttonEvents = Sinks.many().multicast().onBackpressureBuffer();
-            when(client.on(eq(ReadyEvent.class), any(Function.class))).thenReturn(Flux.empty());
-            when(client.on(eq(ChatInputInteractionEvent.class), any(Function.class))).thenReturn(Flux.empty());
-            when(client.on(eq(SelectMenuInteractionEvent.class), any(Function.class))).thenReturn(Flux.empty());
-            when(client.on(eq(ButtonInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-                Function<ButtonInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-                return buttonEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-            });
-            when(client.on(eq(MessageInteractionEvent.class), any(Function.class))).thenReturn(Flux.empty());
-
-            SessionStore flowSessionStore = new SessionStore();
-            ConfigService configService = new ConfigService(pollStore);
-                ReadyNotificationService flowReadyService = new ReadyNotificationService(pollStore, reminderService, client);
-            PollService pollService = new PollService(pollStore, flowSessionStore, configService, flowReadyService);
-            pollUpdateBatchService = new PollUpdateBatchService(pollService, pollStore, new PollAttachmentService(), client);
-
-            PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
-                    pollService,
-                    new PermissionService(),
-                    pollUpdateBatchService
-            );
-            SlashCommandListener listener = new SlashCommandListener(
-                    client,
-                    pollInteractionHandler,
-                    new WhenSelectInteractionHandler(pollService, new PollAttachmentService()),
-                    new PollReconciliationHandler(pollService),
-                    List.of(),
-                    true
-            );
-            assertThat(listener).isNotNull();
+            runtime = createRuntime();
 
             String channelId = "92001";
             String messageId = "92002";
@@ -714,16 +628,16 @@ class FullFlowTest {
             when(editMono.withAttachmentsOrNull(anyList())).thenReturn(editMono);
             when(editMono.then()).thenReturn(Mono.empty());
 
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(0), "1001"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(1), "1001"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(3), "1001"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(0), "1002"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(1), "1002"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(2), "1002"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(0), "1003"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(2), "1003"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(3), "1003"));
-            buttonEvents.tryEmitNext(voteEvent(poll.getId(), dates.get(4), "1003"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(0), "1001"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(1), "1001"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(3), "1001"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(0), "1002"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(1), "1002"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(2), "1002"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(0), "1003"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(2), "1003"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(3), "1003"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), dates.get(4), "1003"));
 
             ArgumentCaptor<String> contentCaptor = ArgumentCaptor.forClass(String.class);
             verify(editMono, timeout(1500).atLeastOnce()).withContentOrNull(contentCaptor.capture());
@@ -736,10 +650,9 @@ class FullFlowTest {
             assertThat(rendered).doesNotContain("⭐ " + DateUtil.dayMonthLabel(dates.get(3)));
             assertThat(rendered).doesNotContain("⭐ " + DateUtil.dayMonthLabel(dates.get(4)));
 
-            flowReadyService.stop();
         } finally {
-            if (pollUpdateBatchService != null) {
-                pollUpdateBatchService.stop();
+            if (runtime != null) {
+                runtime.close();
             }
             if (previousDelay == null) {
                 System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
@@ -757,7 +670,7 @@ class FullFlowTest {
         try {
             doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
 
-                runtime = newRuntimeWithRefresh(client);
+            runtime = createRuntime();
 
             String channelId = "93001";
             String userId = "vote-user";
@@ -785,8 +698,7 @@ class FullFlowTest {
 
         } finally {
             if (runtime != null) {
-                runtime.readyService().stop();
-                runtime.pollUpdateBatchService().stop();
+                    runtime.close();
             }
             if (previousDelay == null) {
                 System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
@@ -802,7 +714,7 @@ class FullFlowTest {
         try {
             doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
 
-                runtime = newRuntimeWithRefresh(client);
+            runtime = createRuntime();
 
             String channelId = "93011";
             String creatorId = "creator-close";
@@ -831,15 +743,14 @@ class FullFlowTest {
 
         } finally {
             if (runtime != null) {
-                runtime.readyService().stop();
-                runtime.pollUpdateBatchService().stop();
+                runtime.close();
             }
         }
     }
 
     @Test
     void remindNow_unscopedPoll_mentionsOnlyMissingChannelMember() throws Exception {
-        FlowRuntime runtime = newRuntime(client);
+        FlowRuntime runtime = createRuntime();
 
         Poll poll = pollStore.createPoll("90101", "creator", List.of("2026-08-01"), null);
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-01", "10101"));
@@ -865,12 +776,12 @@ class FullFlowTest {
         assertThat(remindCaptor.getValue()).contains("<@10103>");
         assertThat(remindCaptor.getValue()).doesNotContain("<@10101>").doesNotContain("<@10102>");
 
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
     void remindNow_roleScopedPoll_ignoresMembersWithoutRole() throws Exception {
-        FlowRuntime runtime = newRuntime(client);
+        FlowRuntime runtime = createRuntime();
 
         Poll poll = pollStore.createPoll("90102", "creator", List.of("2026-08-02"), Set.of("30201"));
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-02", "10201"));
@@ -897,12 +808,12 @@ class FullFlowTest {
         assertThat(remindCaptor.getValue()).contains("<@10203>");
         assertThat(remindCaptor.getValue()).doesNotContain("<@10204>");
 
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
     void remindNow_unscopedPoll_ignoresPeopleOutsidePollChannel() throws Exception {
-        FlowRuntime runtime = newRuntime(client);
+        FlowRuntime runtime = createRuntime();
 
         Poll poll = pollStore.createPoll("90103", "creator", List.of("2026-08-03"), null);
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-03", "10301"));
@@ -932,7 +843,7 @@ class FullFlowTest {
         assertThat(remindCaptor.getValue()).contains("<@10303>");
         assertThat(remindCaptor.getValue()).doesNotContain("<@10399>");
 
-        runtime.readyService().stop();
+        runtime.close();
     }
 
     @Test
@@ -943,7 +854,7 @@ class FullFlowTest {
         try {
             doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
 
-                runtime = newRuntimeWithRefresh(client);
+            runtime = createRuntime();
 
             String channelId = "94001";
             String userId = "view-user";
@@ -976,8 +887,7 @@ class FullFlowTest {
 
         } finally {
             if (runtime != null) {
-                runtime.readyService().stop();
-                runtime.pollUpdateBatchService().stop();
+                runtime.close();
             }
             if (previousDelay == null) {
                 System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
@@ -993,7 +903,7 @@ class FullFlowTest {
         try {
             doReturn(Mono.just(Optional.empty())).when(attachmentService).buildGridImageFile(any(), any(), any());
 
-                runtime = newRuntimeWithRefresh(client);
+            runtime = createRuntime();
 
             String channelId = "94011";
             String creatorId = "view-creator";
@@ -1018,171 +928,21 @@ class FullFlowTest {
             verify(replyMono, timeout(1000)).withContent("Cannot toggle view for this poll.");
         } finally {
             if (runtime != null) {
-                runtime.readyService().stop();
-                runtime.pollUpdateBatchService().stop();
+                runtime.close();
             }
         }
     }
 
-    private FlowRuntime newRuntime(GatewayDiscordClient ignoredClient) {
-        return newRuntime(ignoredClient, mock(PollUpdateBatchService.class));
-    }
-
-    private FlowRuntime newRuntime(GatewayDiscordClient ignoredClient,
-                                   PollUpdateBatchService pollUpdateBatchService) {
-        Sinks.Many<ReadyEvent> readyEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<ChatInputInteractionEvent> slashEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<SelectMenuInteractionEvent> selectEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<ButtonInteractionEvent> buttonEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<MessageInteractionEvent> messageEvents = Sinks.many().multicast().onBackpressureBuffer();
-
+    private FlowRuntime createRuntime() {
         ReadyNotificationService flowReadyService = new ReadyNotificationService(pollStore, reminderService, client);
         SessionStore flowSessionStore = new SessionStore();
         ConfigService configService = new ConfigService(pollStore);
         PollService pollService = new PollService(pollStore, flowSessionStore, configService, flowReadyService);
-
-        when(client.on(eq(ReadyEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ReadyEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return readyEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ChatInputInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ChatInputInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return slashEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(SelectMenuInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<SelectMenuInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return selectEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ButtonInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ButtonInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return buttonEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(MessageInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<MessageInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return messageEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-
-        PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
-                pollService,
-                new PermissionService(),
-                pollUpdateBatchService
-        );
-        WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, attachmentService);
-        PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);
-
-        List<SlashCommandHandler> slashHandlers = new ArrayList<>();
-        slashHandlers.add(new WhenCommandHandler(pollService));
-        slashHandlers.add(new PollCommandHandler(pollService, attachmentService));
-        slashHandlers.add(new RemindCommandHandler(reminderService, new PermissionService()));
-
-        SlashCommandListener listener = new SlashCommandListener(
-                client,
-                pollInteractionHandler,
-                whenSelectInteractionHandler,
-                pollReconciliationHandler,
-                slashHandlers,
-                true
-        );
-        assertThat(listener).isNotNull();
-        return new FlowRuntime(readyEvents, slashEvents, selectEvents, buttonEvents, messageEvents, flowReadyService, pollUpdateBatchService);
-    }
-
-    private FlowRuntime newRuntimeWithConfig(GatewayDiscordClient ignoredClient) {
-        Sinks.Many<ReadyEvent> readyEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<ChatInputInteractionEvent> slashEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<SelectMenuInteractionEvent> selectEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<ButtonInteractionEvent> buttonEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<MessageInteractionEvent> messageEvents = Sinks.many().multicast().onBackpressureBuffer();
-
-        ReadyNotificationService flowReadyService = new ReadyNotificationService(pollStore, reminderService, client);
-        SessionStore flowSessionStore = new SessionStore();
-        ConfigService configService = new ConfigService(pollStore);
-        PollService pollService = new PollService(pollStore, flowSessionStore, configService, flowReadyService);
-
-        when(client.on(eq(ReadyEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ReadyEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return readyEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ChatInputInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ChatInputInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return slashEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(SelectMenuInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<SelectMenuInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return selectEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ButtonInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ButtonInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return buttonEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(MessageInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<MessageInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return messageEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-
-        PollUpdateBatchService pollUpdateBatchService = mock(PollUpdateBatchService.class);
-
-        PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
-                pollService,
-                new PermissionService(),
-                pollUpdateBatchService
-        );
-        WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, attachmentService);
-        PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);
-
-        List<SlashCommandHandler> slashHandlers = new ArrayList<>();
-        slashHandlers.add(new ConfigCommandHandler(configService, new PermissionService(), mock(GlobalCommandRegistrar.class)));
-        slashHandlers.add(new WhenCommandHandler(pollService));
-        slashHandlers.add(new PollCommandHandler(pollService, attachmentService));
-        slashHandlers.add(new RemindCommandHandler(reminderService, new PermissionService()));
-
-        SlashCommandListener listener = new SlashCommandListener(
-                client,
-                pollInteractionHandler,
-                whenSelectInteractionHandler,
-                pollReconciliationHandler,
-                slashHandlers,
-                true
-        );
-        assertThat(listener).isNotNull();
-        return new FlowRuntime(readyEvents, slashEvents, selectEvents, buttonEvents, messageEvents, flowReadyService, pollUpdateBatchService);
-    }
-
-    private FlowRuntime newRuntimeWithRefresh(GatewayDiscordClient ignoredClient) {
-        Sinks.Many<ReadyEvent> readyEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<ChatInputInteractionEvent> slashEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<SelectMenuInteractionEvent> selectEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<ButtonInteractionEvent> buttonEvents = Sinks.many().multicast().onBackpressureBuffer();
-        Sinks.Many<MessageInteractionEvent> messageEvents = Sinks.many().multicast().onBackpressureBuffer();
-
-        ReadyNotificationService flowReadyService = new ReadyNotificationService(pollStore, reminderService, client);
-        SessionStore flowSessionStore = new SessionStore();
-        ConfigService configService = new ConfigService(pollStore);
-        PollService pollService = new PollService(pollStore, flowSessionStore, configService, flowReadyService);
-
-        when(client.on(eq(ReadyEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ReadyEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return readyEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ChatInputInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ChatInputInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return slashEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(SelectMenuInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<SelectMenuInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return selectEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(ButtonInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<ButtonInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return buttonEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-        when(client.on(eq(MessageInteractionEvent.class), any(Function.class))).thenAnswer(invocation -> {
-            Function<MessageInteractionEvent, Publisher<?>> handler = invocation.getArgument(1);
-            return messageEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
-        });
-
+        RestClient restClient = mock(RestClient.class);
+        GlobalCommandRegistrar globalCommandRegistrar = new GlobalCommandRegistrar(restClient);
         PollUpdateBatchService pollUpdateBatchService = new PollUpdateBatchService(pollService, pollStore, attachmentService, client);
 
+        List<SlashCommandHandler> slashHandlers = createSlashHandlers(pollService, configService, globalCommandRegistrar);
         PollInteractionHandler pollInteractionHandler = new PollInteractionHandler(
                 pollService,
                 new PermissionService(),
@@ -1190,11 +950,6 @@ class FullFlowTest {
         );
         WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, attachmentService);
         PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);
-
-        List<SlashCommandHandler> slashHandlers = new ArrayList<>();
-        slashHandlers.add(new WhenCommandHandler(pollService));
-        slashHandlers.add(new PollCommandHandler(pollService, attachmentService));
-        slashHandlers.add(new RemindCommandHandler(reminderService, new PermissionService()));
 
         SlashCommandListener listener = new SlashCommandListener(
                 client,
@@ -1205,7 +960,23 @@ class FullFlowTest {
                 true
         );
         assertThat(listener).isNotNull();
-        return new FlowRuntime(readyEvents, slashEvents, selectEvents, buttonEvents, messageEvents, flowReadyService, pollUpdateBatchService);
+        return new FlowRuntime(readyEvents, slashEvents, selectEvents, buttonEvents, messageEvents, flowReadyService, pollService, pollUpdateBatchService);
+    }
+
+    private List<SlashCommandHandler> createSlashHandlers(PollService pollService,
+                                                          ConfigService configService,
+                                                          GlobalCommandRegistrar globalCommandRegistrar) {
+        try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
+            context.registerBean(ConfigService.class, () -> configService);
+            context.registerBean(PollService.class, () -> pollService);
+            context.registerBean(GlobalCommandRegistrar.class, () -> globalCommandRegistrar);
+            context.registerBean(PermissionService.class, PermissionService::new);
+            context.registerBean(ReminderService.class, () -> reminderService);
+            context.registerBean(PollAttachmentService.class, () -> attachmentService);
+            context.scan("dev.fotoply.discord.listeners.slash");
+            context.refresh();
+            return context.getBeanProvider(SlashCommandHandler.class).orderedStream().toList();
+        }
     }
 
     private static ChatInputInteractionEvent pollListEvent() {
@@ -1536,8 +1307,15 @@ class FullFlowTest {
             Sinks.Many<ButtonInteractionEvent> buttonEvents,
             Sinks.Many<MessageInteractionEvent> messageEvents,
             ReadyNotificationService readyService,
+            PollService pollService,
             PollUpdateBatchService pollUpdateBatchService
-    ) {
+    ) implements AutoCloseable {
+
+        @Override
+        public void close() {
+            readyService.stop();
+            pollUpdateBatchService.stop();
+        }
     }
 
     private SlashCommandListener newListener() {
