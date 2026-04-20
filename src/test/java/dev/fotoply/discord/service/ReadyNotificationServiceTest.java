@@ -7,6 +7,7 @@ import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.entity.Guild;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
+import discord4j.core.spec.MessageCreateMono;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
@@ -16,16 +17,21 @@ import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ReadyNotificationServiceTest {
 
-    private TestReadyNotificationService service;
+    private ReadyNotificationService service;
 
     @AfterEach
     void tearDown() {
@@ -135,6 +141,22 @@ class ReadyNotificationServiceTest {
     }
 
     @Test
+    void readyNotify_onPollActivity_whenReadyFlagClearThrows_isNonFatal() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of("u2"));
+        Poll poll = testPoll("p5b");
+        poll.setReadyNotifiedAt(999L);
+        when(pollStore.findById("p5b")).thenReturn(Optional.of(poll));
+        doThrow(new RuntimeException("write failed")).when(pollStore).setReadyNotifiedAt(eq("p5b"), eq((Long) null));
+
+        service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
+        service.onPollActivity("p5b").block();
+
+        verify(pollStore).setReadyNotifiedAt(eq("p5b"), eq((Long) null));
+        assertThat(service.hasPending("p5b")).isFalse();
+    }
+
+    @Test
     void readyNotify_onPollActivity_whenNotificationsDisabled_doesNotSchedule() {
         PollStore pollStore = mock(PollStore.class);
         FakeReminderService reminderService = new FakeReminderService(Set.of());
@@ -184,6 +206,70 @@ class ReadyNotificationServiceTest {
         localService.sendReadyIfStillValid("p7").block();
 
         verify(pollStore).setReadyNotifiedAt(eq("p7"), org.mockito.ArgumentMatchers.anyLong());
+        localService.stop();
+    }
+
+    @Test
+    void readyNotify_sendReadyIfStillValid_whenChannelSendPathUsed_createsNotificationMessage() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p7x");
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        MessageCreateMono createMono = mock(MessageCreateMono.class);
+        when(pollStore.findById("p7x")).thenReturn(Optional.of(poll));
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
+        when(channel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.then()).thenReturn(Mono.empty());
+
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        localService.sendReadyIfStillValid("p7x").block();
+
+        verify(channel).createMessage("All set <@creator> everyone has responded.");
+        verify(pollStore).setReadyNotifiedAt(eq("p7x"), anyLong());
+        localService.stop();
+    }
+
+    @Test
+    void readyNotify_sendReadyIfStillValid_whenReadyFlagWriteThrows_isNonFatal() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p7y");
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        MessageCreateMono createMono = mock(MessageCreateMono.class);
+        when(pollStore.findById("p7y")).thenReturn(Optional.of(poll));
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
+        when(channel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.then()).thenReturn(Mono.empty());
+        doThrow(new RuntimeException("cannot persist ready timestamp"))
+                .when(pollStore)
+                .setReadyNotifiedAt(eq("p7y"), anyLong());
+
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        localService.sendReadyIfStillValid("p7y").block();
+
+        verify(pollStore).setReadyNotifiedAt(eq("p7y"), anyLong());
+        localService.stop();
+    }
+
+    @Test
+    void readyNotify_sendReadyIfStillValid_whenChannelCreateFails_swallowsError() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p7z");
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        MessageCreateMono createMono = mock(MessageCreateMono.class);
+        when(pollStore.findById("p7z")).thenReturn(Optional.of(poll));
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
+        when(channel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.then()).thenReturn(Mono.error(new RuntimeException("send failed")));
+
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        localService.sendReadyIfStillValid("p7z").block();
+
+        verify(pollStore, never()).setReadyNotifiedAt(eq("p7z"), anyLong());
         localService.stop();
     }
 
@@ -307,6 +393,50 @@ class ReadyNotificationServiceTest {
         localService.stop();
     }
 
+    @Test
+    void readyNotify_onPollActivity_whenScheduledSendRuns_invokesSendPath() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p-scheduled");
+        when(pollStore.findById("p-scheduled")).thenReturn(Optional.of(poll));
+
+        CapturingReadyNotificationService scheduledService = new CapturingReadyNotificationService(
+                pollStore,
+                reminderService,
+                client,
+                Mono.empty()
+        );
+        service = scheduledService;
+
+        service.onPollActivity("p-scheduled").block();
+        Thread.sleep(40L);
+
+        assertThat(scheduledService.sendCalls()).isGreaterThan(0);
+    }
+
+    @Test
+    void readyNotify_onPollActivity_whenScheduledSendErrors_staysNonFatal() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p-scheduled-fail");
+        when(pollStore.findById("p-scheduled-fail")).thenReturn(Optional.of(poll));
+
+        CapturingReadyNotificationService scheduledService = new CapturingReadyNotificationService(
+                pollStore,
+                reminderService,
+                client,
+                Mono.error(new RuntimeException("scheduled send failed"))
+        );
+        service = scheduledService;
+
+        service.onPollActivity("p-scheduled-fail").block();
+        Thread.sleep(40L);
+
+        assertThat(scheduledService.sendCalls()).isGreaterThan(0);
+    }
+
     private static Poll testPoll(String pollId) {
         return new Poll(pollId, "1001", "creator", List.of("2026-04-17"), null, System.currentTimeMillis());
     }
@@ -357,6 +487,34 @@ class ReadyNotificationServiceTest {
         @Override
         Mono<ReadyConfig> readyConfig(Poll poll) {
             return Mono.just(new ReadyConfig(enabled, delayMs));
+        }
+    }
+
+    private static final class CapturingReadyNotificationService extends ReadyNotificationService {
+        private final AtomicInteger sendCalls = new AtomicInteger(0);
+        private final Mono<Void> sendResult;
+
+        private CapturingReadyNotificationService(PollStore pollStore,
+                                                  ReminderService reminderService,
+                                                  GatewayDiscordClient client,
+                                                  Mono<Void> sendResult) {
+            super(pollStore, reminderService, client);
+            this.sendResult = sendResult;
+        }
+
+        @Override
+        Mono<ReadyConfig> readyConfig(Poll poll) {
+            return Mono.just(new ReadyConfig(true, 1L));
+        }
+
+        @Override
+        protected Mono<Void> sendReadyIfStillValid(String pollId) {
+            sendCalls.incrementAndGet();
+            return sendResult;
+        }
+
+        private int sendCalls() {
+            return sendCalls.get();
         }
     }
 }

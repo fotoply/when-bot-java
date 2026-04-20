@@ -65,6 +65,36 @@ class PollReconciliationHandlerTest {
         verify(pollService, never()).closePollIfOpen("poll-transient");
     }
 
+    @Test
+    void reconcileOpenPolls_whenMissingMessagePollCloseThrows_continuesWithoutFailure() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-close-fails", "  ");
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+        when(pollService.closePollIfOpen("poll-close-fails")).thenThrow(new RuntimeException("db locked"));
+
+        new PollReconciliationHandler(pollService).reconcileOpenPolls(mock(ReadyEvent.class)).block();
+
+        verify(pollService).closePollIfOpen("poll-close-fails");
+    }
+
+    @Test
+    void reconcileOpenPolls_whenUnknownMessageAndCloseThrows_continuesWithoutFailure() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-stale-close-fails", "5556");
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+        when(pollService.closePollIfOpen("poll-stale-close-fails")).thenThrow(new RuntimeException("write failed"));
+
+        ReadyEvent event = mock(ReadyEvent.class, RETURNS_DEEP_STUBS);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        when(event.getClient()).thenReturn(client);
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.error(new RuntimeException("Unknown Message")));
+
+        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+
+        verify(pollService).closePollIfOpen("poll-stale-close-fails");
+    }
+
     private static Poll poll(String pollId, String messageId) {
         Poll poll = new Poll(pollId, "1001", "creator", List.of("2026-04-19"), null, 0L);
         poll.setMessageId(messageId);

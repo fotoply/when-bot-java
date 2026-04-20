@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -252,6 +253,62 @@ class PollRenderTest {
 
         assertThat(rows).hasSize(3);
         assertThat(rows.get(2).getChildren()).hasSize(3);
+    }
+
+    @Test
+    void listRender_buildContent_whenFullMentionsTooLong_usesCompactCountsIncludingNoneVotes() {
+        List<String> dates = List.of("2026-04-19", "2026-04-20", "2026-04-21", "2026-04-22");
+        Poll poll = new Poll("poll-compact", "channel1", "user1", dates, null, 0L);
+
+        Set<String> voters = new HashSet<>();
+        for (int i = 1; i <= 120; i++) {
+            voters.add("u" + i);
+        }
+        for (String date : dates) {
+            poll.getSelections().put(date, new LinkedHashSet<>(voters));
+        }
+        poll.getSelections().get(Poll.NONE).addAll(Set.of("u999", "u998"));
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).contains("- None of these dates: 2 votes");
+        assertThat(content).contains("Votes: ");
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+    }
+
+    @Test
+    void listRender_buildContent_whenHeaderPushesOverLimit_butVotesFit_returnsVotesOnlyLine() {
+        List<String> dates = List.of("2026-04-19");
+        Set<String> roles = new LinkedHashSet<>();
+        for (int i = 1; i <= 60; i++) {
+            roles.add("role-" + i + "-long-id");
+        }
+        Poll poll = new Poll("poll-overflow-votes", "channel1", "user1", dates, roles, 0L);
+
+        for (int i = 1; i <= 180; i++) {
+            poll.getSelections().get("2026-04-19").add("v" + i);
+        }
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).startsWith("Votes: ");
+        assertThat(content).doesNotContain("Poll");
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+        assertThat(content).doesNotEndWith("...");
+    }
+
+    @Test
+    void listRender_buildContent_whenVotesLineStillOverLimit_truncatesWithEllipsis() {
+        Poll poll = new Poll("poll-overflow-truncate", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        for (int i = 1; i <= 700; i++) {
+            poll.getSelections().get("2026-04-19").add("very-long-user-id-" + i);
+        }
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).startsWith("Votes: ");
+        assertThat(content.length()).isEqualTo(2000);
+        assertThat(content).endsWith("...");
     }
 }
 

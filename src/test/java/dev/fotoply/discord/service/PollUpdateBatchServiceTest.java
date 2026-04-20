@@ -40,6 +40,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -274,6 +275,104 @@ class PollUpdateBatchServiceTest {
                 System.clearProperty("WHEN_DB_PATH");
             } else {
                 System.setProperty("WHEN_DB_PATH", previousDbPath);
+            }
+        }
+    }
+
+    @Test
+    void flushNow_whenPollMissing_isNoOp() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollStore pollStore = mock(PollStore.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        when(pollService.findPoll("poll-missing")).thenReturn(Optional.empty());
+
+        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service.flushNow("poll-missing").block();
+
+        verify(pollStore, never()).persistPollSnapshot("poll-missing");
+        verify(pollService, never()).recordPollActivity("poll-missing");
+    }
+
+    @Test
+    void flushNow_whenSnapshotPersistFails_swallowsErrorAndSkipsActivityRecord() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollStore pollStore = mock(PollStore.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-persist-fail", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        when(pollService.findPoll("poll-persist-fail")).thenReturn(Optional.of(poll));
+        org.mockito.Mockito.doThrow(new RuntimeException("disk full"))
+                .when(pollStore)
+                .persistPollSnapshot("poll-persist-fail");
+
+        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service.flushNow("poll-persist-fail").block();
+
+        verify(pollStore).persistPollSnapshot("poll-persist-fail");
+        verify(pollService, never()).recordPollActivity("poll-persist-fail");
+    }
+
+    @Test
+    void flushNow_whenPollDisappearsBeforeMessageRefresh_stillRecordsActivity() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollStore pollStore = mock(PollStore.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-refresh-missing", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        poll.setMessageId("2002");
+        when(pollService.findPoll("poll-refresh-missing"))
+                .thenReturn(Optional.of(poll))
+                .thenReturn(Optional.empty());
+
+        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service.flushNow("poll-refresh-missing").block();
+
+        verify(pollStore).persistPollSnapshot("poll-refresh-missing");
+        verify(pollService).recordPollActivity("poll-refresh-missing");
+        verify(client, never()).getChannelById(any(Snowflake.class));
+    }
+
+    @Test
+    void flushNow_whenPollHasBlankMessageId_skipsRemoteRefreshAndRecordsActivity() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollStore pollStore = mock(PollStore.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-blank-message", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        poll.setMessageId("   ");
+        when(pollService.findPoll("poll-blank-message")).thenReturn(Optional.of(poll), Optional.of(poll));
+
+        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service.flushNow("poll-blank-message").block();
+
+        verify(pollStore).persistPollSnapshot("poll-blank-message");
+        verify(pollService).recordPollActivity("poll-blank-message");
+        verify(client, never()).getChannelById(any(Snowflake.class));
+    }
+
+    @Test
+    void constructor_whenEnvBatchDelayIsInvalid_fallsBackWithoutThrowing() {
+        String previous = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+        System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "bad-value");
+        try {
+            PollService pollService = mock(PollService.class);
+            PollStore pollStore = mock(PollStore.class);
+            PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+            GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+            when(pollService.findPoll("poll-env")).thenReturn(Optional.empty());
+
+            service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client);
+            service.scheduleRefresh("poll-env");
+            service.cancel("poll-env");
+        } finally {
+            if (previous == null) {
+                System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+            } else {
+                System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", previous);
             }
         }
     }

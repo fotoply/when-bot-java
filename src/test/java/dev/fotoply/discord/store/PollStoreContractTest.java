@@ -251,6 +251,46 @@ class PollStoreContractTest {
         }
     }
 
+    @Test
+    void pollPersistence_setReadyNotifiedAt_whenNullValueProvided_persistsNullAcrossReload() throws Exception {
+        Path db = tempDir.resolve("ready-null.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            pollId = poll.getId();
+            store.setReadyNotifiedAt(pollId, 999L);
+            store.setReadyNotifiedAt(pollId, null);
+        }
+
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            assertThat(reloaded.findById(pollId).orElseThrow().getReadyNotifiedAt()).isNull();
+        }
+    }
+
+    @Test
+    void pollPersistence_persistPollSnapshot_whenPollMissing_isNoOp() throws Exception {
+        Path db = tempDir.resolve("missing-snapshot.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            store.persistPollSnapshot("missing-poll");
+            assertThat(store.findById("missing-poll")).isEmpty();
+        }
+    }
+
+    @Test
+    void channelConfig_methods_whenConnectionClosed_swallowFailures() throws Exception {
+        Path db = tempDir.resolve("closed-connection.db");
+        PollStore store = new PollStore(new ObjectMapper(), db);
+        store.close();
+
+        // Methods should swallow SQL failures and stay non-throwing even on closed connection.
+        assertThat(store.getChannelConfig("g1", "c1", ChannelConfigKeys.DEFAULT_ROLE)).isEmpty();
+        store.setChannelConfig("g1", "c1", ChannelConfigKeys.DEFAULT_ROLE, "x");
+        store.clearChannelConfig("g1", "c1", ChannelConfigKeys.DEFAULT_ROLE);
+        store.close();
+    }
+
     private static boolean tableExists(Connection conn, String table) throws Exception {
         try (Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='" + table + "'")) {

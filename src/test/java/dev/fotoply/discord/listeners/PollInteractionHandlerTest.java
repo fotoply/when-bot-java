@@ -17,6 +17,7 @@ import discord4j.rest.util.PermissionSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.reactivestreams.Subscriber;
 import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Operators;
@@ -134,6 +135,137 @@ class PollInteractionHandlerTest {
         verify(pollService).reopenPollById("poll-closed");
         verify(pollUpdateBatchService).flushNow("poll-closed");
         verify(pollUpdateBatchService, never()).scheduleRefresh("poll-closed");
+    }
+
+    @Test
+    void buttonToggle_whenToggleThrows_repliesWithFailureMessage() throws Exception {
+        ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+        InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
+
+        when(event.getCustomId()).thenReturn(InteractionIds.TOGGLE_PREFIX + "poll-err:2026-04-19");
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("user-1");
+        when(event.reply()).thenReturn(replyMono);
+        when(replyMono.withEphemeral(true)).thenReturn(replyMono);
+        when(replyMono.withContent(anyString())).thenReturn(replyMono);
+        when(pollService.toggleDateVote("poll-err", "2026-04-19", "user-1")).thenThrow(new RuntimeException("db down"));
+
+        handler.handleButton(event).block();
+
+        verify(replyMono).withContent("Vote failed: db down");
+        verify(pollUpdateBatchService, never()).scheduleRefresh("poll-err");
+    }
+
+    @Test
+    void buttonToggleAll_whenToggleAllThrows_repliesWithFailureMessage() throws Exception {
+        ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+        InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
+
+        when(event.getCustomId()).thenReturn(InteractionIds.TOGGLE_ALL_PREFIX + "poll-all-err");
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("user-2");
+        when(event.reply()).thenReturn(replyMono);
+        when(replyMono.withEphemeral(true)).thenReturn(replyMono);
+        when(replyMono.withContent(anyString())).thenReturn(replyMono);
+        when(pollService.toggleAllVotes("poll-all-err", "user-2")).thenThrow(new RuntimeException("store timeout"));
+
+        handler.handleButton(event).block();
+
+        verify(replyMono).withContent("Toggle all failed: store timeout");
+        verify(pollUpdateBatchService, never()).scheduleRefresh("poll-all-err");
+    }
+
+    @Test
+    void buttonViewToggle_whenSetViewModeThrows_repliesWithFailureMessage() throws Exception {
+        ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+        InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
+        Poll poll = new Poll("poll-view-err", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+
+        when(event.getCustomId()).thenReturn(InteractionIds.VIEW_PREFIX + "poll-view-err");
+        when(event.reply()).thenReturn(replyMono);
+        when(replyMono.withEphemeral(true)).thenReturn(replyMono);
+        when(replyMono.withContent(anyString())).thenReturn(replyMono);
+        when(pollService.findPoll("poll-view-err")).thenReturn(Optional.of(poll));
+        doThrow(new RuntimeException("write failed")).when(pollService).setPollViewMode("poll-view-err", Poll.ViewMode.GRID);
+
+        handler.handleButton(event).block();
+
+        verify(replyMono).withContent("Failed to update view mode.");
+        verify(pollUpdateBatchService, never()).flushNow("poll-view-err");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void messageContextReopen_whenReopenThrows_repliesWithFailureMessage() throws Exception {
+        MessageInteractionEvent event = mock(MessageInteractionEvent.class, RETURNS_DEEP_STUBS);
+        Member member = mock(Member.class);
+        Message target = mock(Message.class);
+        InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
+        Poll poll = new Poll("poll-reopen-err", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+        poll.setClosed(true);
+
+        doAnswer(invocation -> {
+            CoreSubscriber<? super Void> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onComplete();
+            return null;
+        }).when(replyMono).subscribe((CoreSubscriber<? super Void>) any());
+        doAnswer(invocation -> {
+            Subscriber<? super Void> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onComplete();
+            return null;
+        }).when(replyMono).subscribe((Subscriber<? super Void>) any());
+
+        when(event.getCommandName()).thenReturn("Reopen poll");
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        when(member.getBasePermissions()).thenReturn(Mono.just(PermissionSet.of(Permission.ADMINISTRATOR)));
+        when(event.reply()).thenReturn(replyMono);
+        when(replyMono.withEphemeral(true)).thenReturn(replyMono);
+        when(replyMono.withContent(anyString())).thenReturn(replyMono);
+        when(event.getResolvedMessage()).thenReturn(target);
+        when(target.getId()).thenReturn(Snowflake.of("9010"));
+        when(pollService.findPollByMessage("9010")).thenReturn(Optional.of(poll));
+        doThrow(new RuntimeException("cannot reopen")).when(pollService).reopenPollById("poll-reopen-err");
+
+        handler.handleMessageContext(event).block();
+
+        verify(replyMono).withContent("Failed to reopen poll.");
+        verify(pollUpdateBatchService, never()).flushNow("poll-reopen-err");
+    }
+
+    @Test
+    void buttonClose_whenCloseThrows_repliesWithFailureMessage() throws Exception {
+        ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+        InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
+        Member member = mock(Member.class);
+        Poll poll = new Poll("poll-close-err", "channel-1", "creator", List.of("2026-04-19"), null, 0L);
+
+        when(event.getCustomId()).thenReturn(InteractionIds.CLOSE_PREFIX + "poll-close-err");
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("creator");
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        when(member.getBasePermissions()).thenReturn(Mono.just(PermissionSet.none()));
+        when(event.reply()).thenReturn(replyMono);
+        doAnswer(invocation -> {
+            CoreSubscriber<? super Void> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onComplete();
+            return null;
+        }).when(replyMono).subscribe((CoreSubscriber<? super Void>) any());
+        doAnswer(invocation -> {
+            Subscriber<? super Void> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onComplete();
+            return null;
+        }).when(replyMono).subscribe((Subscriber<? super Void>) any());
+        when(replyMono.withEphemeral(true)).thenReturn(replyMono);
+        when(replyMono.withContent(anyString())).thenReturn(replyMono);
+        when(pollService.findPoll("poll-close-err")).thenReturn(Optional.of(poll));
+        when(pollService.closePollIfOpen("poll-close-err")).thenThrow(new RuntimeException("close write failed"));
+
+        handler.handleButton(event).block();
+
+        verify(replyMono).withContent("Close failed.");
+        verify(pollService, never()).cancelReadyNotification("poll-close-err");
+        verify(pollUpdateBatchService, never()).flushNow("poll-close-err");
     }
 }
 

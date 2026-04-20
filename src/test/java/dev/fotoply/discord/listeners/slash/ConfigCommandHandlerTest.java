@@ -124,6 +124,22 @@ class ConfigCommandHandlerTest {
     }
 
     @Test
+    void remindersSubcommand_whenActionUnknown_repliesWithUnknownAction() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption reminders = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption actionOption = stringOption("unexpected");
+        when(reminders.getName()).thenReturn("reminders");
+        when(reminders.getOption("action")).thenReturn(Optional.of(actionOption));
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(reminders));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Unknown action");
+    }
+
+    @Test
     void readySubcommand_whenSetSucceeds_repliesWithUpdatedMessage() {
         PermissionSet perms = PermissionSet.none();
         ApplicationCommandInteractionOption ready = mock(ApplicationCommandInteractionOption.class);
@@ -145,6 +161,43 @@ class ConfigCommandHandlerTest {
     }
 
     @Test
+    void readySubcommand_whenActionUnknown_repliesWithUnknownAction() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption ready = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption actionOption = stringOption("wat");
+        when(ready.getName()).thenReturn("ready");
+        when(ready.getOption("action")).thenReturn(Optional.of(actionOption));
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Unknown action");
+    }
+
+    @Test
+    void readySubcommand_whenSetValidationFails_repliesWithValidationError() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption ready = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption actionOption = stringOption("set");
+        ApplicationCommandInteractionOption enabledOption = booleanOption(true);
+        ApplicationCommandInteractionOption delayOption = stringOption("later");
+        when(ready.getName()).thenReturn("ready");
+        when(ready.getOption("action")).thenReturn(Optional.of(actionOption));
+        when(ready.getOption("enabled")).thenReturn(Optional.of(enabledOption));
+        when(ready.getOption("delay")).thenReturn(Optional.of(delayOption));
+        when(configService.setReady("1", "2", true, "later", true)).thenReturn("Invalid ready delay");
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Invalid ready delay");
+    }
+
+    @Test
     void defaultRoleSubcommand_whenSetMissingRole_repliesWithMissingRoleOption() {
         PermissionSet perms = PermissionSet.none();
         ApplicationCommandInteractionOption defaultRole = mock(ApplicationCommandInteractionOption.class);
@@ -159,6 +212,22 @@ class ConfigCommandHandlerTest {
         handler.handle(event).subscribe();
 
         verify(event.reply().withEphemeral(true)).withContent("Missing role option.");
+    }
+
+    @Test
+    void defaultRoleSubcommand_whenActionUnknown_repliesWithUnknownAction() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption defaultRole = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption actionOption = stringOption("nope");
+        when(defaultRole.getName()).thenReturn("default-role");
+        when(defaultRole.getOption("action")).thenReturn(Optional.of(actionOption));
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(defaultRole));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Unknown action");
     }
 
     @Test

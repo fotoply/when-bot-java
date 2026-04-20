@@ -46,6 +46,46 @@ class GridImageRendererTest {
         int rowBgAlpha = (rowBgArgb >>> 24) & 0xFF;
         assertThat(rowBgAlpha).isZero();
     }
+
+    @Test
+    void gridRender_render_whenProfileMissingForVoter_fallsBackToUserIdLabel() {
+        Poll poll = new Poll("poll2", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.getSelections().get("2026-04-19").addAll(Set.of("u1", "u2"));
+
+        byte[] png = GridImageRenderer.render(
+                poll,
+                List.of(new GridImageRenderer.RowProfile("u1", "", null))
+        );
+
+        assertThat(png).isNotEmpty();
+        assertThat(png.length).isGreaterThan(128);
+    }
+
+    @Test
+    void gridRender_render_whenDateKeyIsNonIso_usesHeaderTextFallbackWithoutError() {
+        Poll poll = new Poll("poll3", "channel1", "user1", List.of("not-a-date"), null, 0L);
+        poll.getSelections().get("not-a-date").add("u1");
+
+        byte[] png = GridImageRenderer.render(
+                poll,
+                List.of(new GridImageRenderer.RowProfile("u1", "Alpha", null))
+        );
+
+        assertThat(png).isNotEmpty();
+    }
+
+    @Test
+    void gridRender_render_whenAvatarBytesInvalid_usesDefaultAvatarCircle() {
+        Poll poll = new Poll("poll4", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.getSelections().get("2026-04-19").add("u1");
+
+        byte[] png = GridImageRenderer.render(
+                poll,
+                List.of(new GridImageRenderer.RowProfile("u1", "Alpha", new byte[]{1, 2, 3, 4}))
+        );
+
+        assertThat(png).isNotEmpty();
+    }
 }
 
 

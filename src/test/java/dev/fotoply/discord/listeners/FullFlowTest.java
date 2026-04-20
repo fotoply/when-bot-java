@@ -1442,6 +1442,271 @@ class FullFlowTest {
         }
     }
 
+    @Test
+    void highLevelWhenFlow_lastSelect_whenSelectionIsEmpty_repliesWithValidationAndKeepsSessionState() {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98011";
+
+        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(slashWhen.getCommandName()).thenReturn("when");
+        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
+        runtime.slashEvents().tryEmitNext(slashWhen);
+
+        String firstDate = runtime.pollService().listUpcomingUtcDates(3).getFirst();
+        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(firstSelect.getValues()).thenReturn(List.of(firstDate));
+        runtime.selectEvents().tryEmitNext(firstSelect);
+
+        SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(lastSelect.getValues()).thenReturn(List.of());
+        runtime.selectEvents().tryEmitNext(lastSelect);
+
+        verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("No selection received.");
+        assertThat(pollStore.openPolls()).isEmpty();
+        SessionStore.Session session = runtime.pollService().findWhenSession(userId);
+        assertThat(session).isNotNull();
+        assertThat(session.getFirstDate()).isEqualTo(firstDate);
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_deleteDeferredReplyFailure_stillPersistsPollAndClearsSession() {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98021";
+        String channelId = "98022";
+        String firstDate = "2026-11-20";
+        String messageId = "98023";
+
+        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(slashWhen.getCommandName()).thenReturn("when");
+        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
+        runtime.slashEvents().tryEmitNext(slashWhen);
+
+        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(firstSelect.getValues()).thenReturn(List.of(firstDate));
+        runtime.selectEvents().tryEmitNext(firstSelect);
+
+        SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        MessageChannel channel = mock(MessageChannel.class);
+        InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
+        MessageCreateMono createMono = completedMessageCreateMono(messageId);
+
+        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(lastSelect.getValues()).thenReturn(List.of(firstDate));
+        when(lastSelect.deferEdit()).thenReturn(deferEditMono);
+        when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(lastSelect.deleteReply()).thenReturn(Mono.error(new RuntimeException("delete reply denied")));
+        when(lastSelect.getInteraction().getGuildId()).thenReturn(Optional.empty());
+        when(lastSelect.getInteraction().getChannel()).thenReturn(Mono.just(channel));
+        when(channel.getId()).thenReturn(Snowflake.of(channelId));
+        when(channel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.withComponents(anyList())).thenReturn(createMono);
+
+        runtime.selectEvents().tryEmitNext(lastSelect);
+
+        verify(channel, timeout(1000)).createMessage(anyString());
+        assertThat(pollStore.findByMessageId(messageId)).isPresent();
+        assertThat(runtime.pollService().findWhenSession(userId)).isNull();
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenDefaultRoleConfigured_appliesRoleAndRetainsMentionAfterVoteRefresh() throws Exception {
+        String previousDelay = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+        System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "0");
+        FlowRuntime runtime = null;
+        try {
+            String guildId = "98031";
+            String channelId = "98032";
+            String roleId = "98039";
+            String creatorId = "98033";
+            String messageId = "98034";
+            String date = "2026-11-21";
+            pollStore.setChannelConfig(guildId, channelId, ChannelConfigKeys.DEFAULT_ROLE, roleId);
+
+            runtime = createRuntime();
+
+            ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+            when(slashWhen.getCommandName()).thenReturn("when");
+            when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(creatorId);
+            when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
+            runtime.slashEvents().tryEmitNext(slashWhen);
+
+            SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+            when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+            when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(creatorId);
+            when(firstSelect.getValues()).thenReturn(List.of(date));
+            runtime.selectEvents().tryEmitNext(firstSelect);
+
+            SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+            MessageChannel channel = mock(MessageChannel.class);
+            InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
+            MessageCreateMono createMono = completedMessageCreateMono(messageId);
+            ArgumentCaptor<String> initialContentCaptor = ArgumentCaptor.forClass(String.class);
+
+            when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+            when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(creatorId);
+            when(lastSelect.getValues()).thenReturn(List.of(date));
+            when(lastSelect.deferEdit()).thenReturn(deferEditMono);
+            when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+            when(lastSelect.deleteReply()).thenReturn(Mono.empty());
+            when(lastSelect.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of(guildId)));
+            when(lastSelect.getInteraction().getChannel()).thenReturn(Mono.just(channel));
+            when(channel.getId()).thenReturn(Snowflake.of(channelId));
+            when(channel.createMessage(initialContentCaptor.capture())).thenReturn(createMono);
+            when(createMono.withComponents(anyList())).thenReturn(createMono);
+
+            runtime.selectEvents().tryEmitNext(lastSelect);
+
+            verify(channel, timeout(1000)).createMessage(anyString());
+            Poll poll = pollStore.findByMessageId(messageId).orElseThrow();
+            assertThat(poll.getRoleIds()).containsExactly(roleId);
+            assertThat(initialContentCaptor.getValue()).startsWith("<@&" + roleId + ">\nPoll\n");
+
+            GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
+            Message message = mock(Message.class);
+            MessageEditMono editMono = mock(MessageEditMono.class);
+            when(client.getChannelById(Snowflake.of(channelId)).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(guildChannel));
+            when(guildChannel.getMessageById(Snowflake.of(messageId))).thenReturn(Mono.just(message));
+            when(guildChannel.getGuild()).thenReturn(Mono.empty());
+            when(message.edit()).thenReturn(editMono);
+            when(editMono.withContentOrNull(anyString())).thenReturn(editMono);
+            when(editMono.withComponents(anyList())).thenReturn(editMono);
+            when(editMono.withAttachmentsOrNull(anyList())).thenReturn(editMono);
+            when(editMono.then()).thenReturn(Mono.empty());
+
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98035"));
+
+            ArgumentCaptor<String> refreshContentCaptor = ArgumentCaptor.forClass(String.class);
+            verify(editMono, timeout(1500).atLeastOnce()).withContentOrNull(refreshContentCaptor.capture());
+            assertThat(refreshContentCaptor.getAllValues())
+                    .anyMatch(content -> content.startsWith("<@&" + roleId + ">\nPoll\n"));
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().getSelections().getOrDefault(date, Set.of()))
+                    .contains("98035");
+        } finally {
+            if (runtime != null) {
+                runtime.close();
+            }
+            if (previousDelay == null) {
+                System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+            } else {
+                System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", previousDelay);
+            }
+        }
+    }
+
+    @Test
+    void highLevelWhenFlow_twoUsersInterleavedSelections_createIndependentPolls() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        List<String> dates = runtime.pollService().listUpcomingUtcDates(8);
+        String firstDateA = dates.get(1);
+        String lastDateA = dates.get(2);
+        String firstDateB = dates.get(3);
+        String lastDateB = dates.get(4);
+
+        ChatInputInteractionEvent slashA = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(slashA.getCommandName()).thenReturn("when");
+        when(slashA.getInteraction().getUser().getId().asString()).thenReturn("98101");
+        when(slashA.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
+        runtime.slashEvents().tryEmitNext(slashA);
+
+        ChatInputInteractionEvent slashB = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(slashB.getCommandName()).thenReturn("when");
+        when(slashB.getInteraction().getUser().getId().asString()).thenReturn("98102");
+        when(slashB.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
+        runtime.slashEvents().tryEmitNext(slashB);
+
+        SelectMenuInteractionEvent firstSelectA = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(firstSelectA.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+        when(firstSelectA.getInteraction().getUser().getId().asString()).thenReturn("98101");
+        when(firstSelectA.getValues()).thenReturn(List.of(firstDateA));
+        runtime.selectEvents().tryEmitNext(firstSelectA);
+
+        SelectMenuInteractionEvent firstSelectB = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(firstSelectB.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+        when(firstSelectB.getInteraction().getUser().getId().asString()).thenReturn("98102");
+        when(firstSelectB.getValues()).thenReturn(List.of(firstDateB));
+        runtime.selectEvents().tryEmitNext(firstSelectB);
+
+        SelectMenuInteractionEvent lastSelectA = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        MessageChannel channelA = mock(MessageChannel.class);
+        InteractionCallbackSpecDeferEditMono deferA = mock(InteractionCallbackSpecDeferEditMono.class);
+        MessageCreateMono createA = completedMessageCreateMono("98103");
+        when(lastSelectA.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelectA.getInteraction().getUser().getId().asString()).thenReturn("98101");
+        when(lastSelectA.getValues()).thenReturn(List.of(lastDateA));
+        when(lastSelectA.deferEdit()).thenReturn(deferA);
+        when(deferA.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(lastSelectA.deleteReply()).thenReturn(Mono.empty());
+        when(lastSelectA.getInteraction().getGuildId()).thenReturn(Optional.empty());
+        when(lastSelectA.getInteraction().getChannel()).thenReturn(Mono.just(channelA));
+        when(channelA.getId()).thenReturn(Snowflake.of("98111"));
+        when(channelA.createMessage(anyString())).thenReturn(createA);
+        when(createA.withComponents(anyList())).thenReturn(createA);
+
+        SelectMenuInteractionEvent lastSelectB = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        MessageChannel channelB = mock(MessageChannel.class);
+        InteractionCallbackSpecDeferEditMono deferB = mock(InteractionCallbackSpecDeferEditMono.class);
+        MessageCreateMono createB = completedMessageCreateMono("98104");
+        when(lastSelectB.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelectB.getInteraction().getUser().getId().asString()).thenReturn("98102");
+        when(lastSelectB.getValues()).thenReturn(List.of(lastDateB));
+        when(lastSelectB.deferEdit()).thenReturn(deferB);
+        when(deferB.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(lastSelectB.deleteReply()).thenReturn(Mono.empty());
+        when(lastSelectB.getInteraction().getGuildId()).thenReturn(Optional.empty());
+        when(lastSelectB.getInteraction().getChannel()).thenReturn(Mono.just(channelB));
+        when(channelB.getId()).thenReturn(Snowflake.of("98112"));
+        when(channelB.createMessage(anyString())).thenReturn(createB);
+        when(createB.withComponents(anyList())).thenReturn(createB);
+
+        runtime.selectEvents().tryEmitNext(lastSelectA);
+        runtime.selectEvents().tryEmitNext(lastSelectB);
+
+        awaitPollLinkedToMessage("98103");
+        awaitPollLinkedToMessage("98104");
+
+        Poll pollA = pollStore.findByMessageId("98103").orElseThrow();
+        Poll pollB = pollStore.findByMessageId("98104").orElseThrow();
+        assertThat(pollA.getCreatorId()).isEqualTo("98101");
+        assertThat(pollA.getChannelId()).isEqualTo("98111");
+        assertThat(pollA.getRealDates()).containsExactly(firstDateA, lastDateA);
+        assertThat(pollB.getCreatorId()).isEqualTo("98102");
+        assertThat(pollB.getChannelId()).isEqualTo("98112");
+        assertThat(pollB.getRealDates()).containsExactly(firstDateB, lastDateB);
+        runtime.close();
+    }
+
+    @Test
+    void pollVoting_rapidMixedTogglesFromManyPeople_preservesConsistentFinalSelections() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        Poll poll = createPollThroughWhenFlow(runtime, "98201", "98202", "2026-11-22", "2026-11-22", "98203");
+
+        String date = "2026-11-22";
+        runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98211"));
+        runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98212"));
+        runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98211"));
+        runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98213"));
+        runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98213"));
+        runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98213"));
+        runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98214"));
+        runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98214"));
+
+        Poll updated = pollStore.findById(poll.getId()).orElseThrow();
+        assertThat(updated.getSelections().getOrDefault(date, Set.of())).containsExactlyInAnyOrder("98212", "98213");
+        assertThat(updated.voters()).containsExactlyInAnyOrder("98212", "98213");
+        runtime.close();
+    }
+
     private FlowRuntime createRuntime() {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
         context.getDefaultListableBeanFactory().registerSingleton("pollStore", pollStore);
