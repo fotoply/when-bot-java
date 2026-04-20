@@ -21,11 +21,7 @@ import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
 import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.Button;
 import discord4j.core.object.component.SelectMenu;
-import discord4j.core.object.entity.Guild;
-import discord4j.core.object.entity.Member;
-import discord4j.core.object.entity.Message;
-import discord4j.core.object.entity.Role;
-import discord4j.core.object.entity.User;
+import discord4j.core.object.entity.*;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
 import discord4j.core.object.entity.channel.MessageChannel;
 import discord4j.core.spec.*;
@@ -128,6 +124,7 @@ class FullFlowTest {
         runtime.buttonEvents.tryEmitNext(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Only poll creator or admin can close this poll.");
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isFalse();
         runtime.close();
     }
 
@@ -233,6 +230,13 @@ class FullFlowTest {
         assertThat(((Button) pollRows.get(1).getChildren().getFirst()).getCustomId())
                 .startsWith(InteractionIds.TOGGLE_ALL_PREFIX);
 
+        Poll createdPoll = pollStore.openPolls().stream()
+                .filter(p -> channelId.equals(p.getChannelId()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(createdPoll.getRoleIds()).containsExactly(roleId);
+        assertThat(createdPoll.getRealDates()).contains(firstDate, lastDate);
+
         runtime.close();
     }
 
@@ -290,6 +294,13 @@ class FullFlowTest {
                 .startsWith("Poll\n")
                 .doesNotContain("<@&")
                 .contains("Votes: (none)");
+
+        Poll createdPoll = pollStore.openPolls().stream()
+                .filter(p -> channelId.equals(p.getChannelId()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(createdPoll.getRoleIds()).isEmpty();
+        assertThat(createdPoll.getRealDates()).contains(firstDate, lastDate);
 
         runtime.close();
     }
@@ -368,6 +379,8 @@ class FullFlowTest {
         runtime.selectEvents().tryEmitNext(lastSelect);
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("Range must be 1-20 days inclusive.");
+        assertThat(pollStore.openPolls()).isEmpty();
+        assertThat(runtime.pollService().findWhenSession(userId)).isNotNull();
 
         runtime.close();
     }
@@ -566,6 +579,9 @@ class FullFlowTest {
 
             verify(reopenEvent.reply().withEphemeral(true), timeout(1000)).withContent(anyString());
             awaitPollClosedState(poll.getId(), false);
+            Poll reopened = pollStore.findById(poll.getId()).orElseThrow();
+            assertThat(reopened.getMessageId()).isEqualTo("93102");
+            assertThat(reopened.isClosed()).isFalse();
         } finally {
             if (runtime != null) {
                 runtime.close();
@@ -666,6 +682,8 @@ class FullFlowTest {
         runtime.selectEvents().tryEmitNext(lastSelect);
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("Last date must be on or after first date.");
+        assertThat(pollStore.openPolls()).isEmpty();
+        assertThat(runtime.pollService().findWhenSession("u-invalid-range")).isNotNull();
         runtime.close();
     }
 
@@ -764,7 +782,7 @@ class FullFlowTest {
 
         } finally {
             if (runtime != null) {
-                    runtime.close();
+                runtime.close();
             }
             if (previousDelay == null) {
                 System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
@@ -804,6 +822,9 @@ class FullFlowTest {
             runtime.buttonEvents().tryEmitNext(rejectedVote);
 
             verify(replyMono, timeout(1000)).withContent("Vote rejected. Poll may be closed or date invalid.");
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().getSelections().getOrDefault(dates.getFirst(), Set.of()))
+                    .doesNotContain(voterId);
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().voters()).doesNotContain(voterId);
 
         } finally {
             if (runtime != null) {
@@ -839,6 +860,7 @@ class FullFlowTest {
 
         assertThat(remindCaptor.getValue()).contains("<@10103>");
         assertThat(remindCaptor.getValue()).doesNotContain("<@10101>").doesNotContain("<@10102>");
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getReminderMessageId()).isEqualTo("8001");
 
         runtime.close();
     }
@@ -871,6 +893,7 @@ class FullFlowTest {
 
         assertThat(remindCaptor.getValue()).contains("<@10203>");
         assertThat(remindCaptor.getValue()).doesNotContain("<@10204>");
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getReminderMessageId()).isEqualTo("8002");
 
         runtime.close();
     }
@@ -906,6 +929,7 @@ class FullFlowTest {
 
         assertThat(remindCaptor.getValue()).contains("<@10303>");
         assertThat(remindCaptor.getValue()).doesNotContain("<@10399>");
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getReminderMessageId()).isEqualTo("8003");
 
         runtime.close();
     }
@@ -986,6 +1010,8 @@ class FullFlowTest {
             runtime.buttonEvents().tryEmitNext(viewToggle);
 
             verify(replyMono, timeout(1000)).withContent("Cannot toggle view for this poll.");
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().getViewMode()).isEqualTo(Poll.ViewMode.LIST);
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isTrue();
         } finally {
             if (runtime != null) {
                 runtime.close();
@@ -1045,6 +1071,7 @@ class FullFlowTest {
     @Test
     void pollControls_toggle_whenCustomIdIsMalformed_repliesWithValidationError() {
         FlowRuntime runtime = createRuntime();
+        int beforeCount = pollStore.openPolls().size();
 
         ButtonInteractionEvent malformed = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
@@ -1056,12 +1083,14 @@ class FullFlowTest {
         runtime.buttonEvents().tryEmitNext(malformed);
 
         verify(replyMono, timeout(1000)).withContent("Invalid vote action.");
+        assertThat(pollStore.openPolls()).hasSize(beforeCount);
         runtime.close();
     }
 
     @Test
     void pollControls_close_whenPollMissing_repliesNotFound() {
         FlowRuntime runtime = createRuntime();
+        int beforeCount = pollStore.openPolls().size();
 
         ButtonInteractionEvent closeMissing = closeButtonEvent("missing-poll-id", "95021", PermissionSet.none());
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
@@ -1072,6 +1101,7 @@ class FullFlowTest {
         runtime.buttonEvents().tryEmitNext(closeMissing);
 
         verify(replyMono, timeout(1000)).withContent("Poll not found.");
+        assertThat(pollStore.openPolls()).hasSize(beforeCount);
         runtime.close();
     }
 
@@ -1084,6 +1114,7 @@ class FullFlowTest {
         runtime.messageEvents().tryEmitNext(reopenNonAdmin);
 
         verify(reopenNonAdmin.reply().withEphemeral(true), timeout(1000)).withContent("Only admins can reopen polls.");
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isFalse();
         runtime.close();
     }
 
@@ -1114,6 +1145,8 @@ class FullFlowTest {
 
             verify(reopen.reply().withEphemeral(true), timeout(1000))
                     .withContent("Poll is already open. Poll message refreshed.");
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isFalse();
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().getViewMode()).isEqualTo(Poll.ViewMode.LIST);
         } finally {
             if (runtime != null) {
                 runtime.close();
@@ -1219,18 +1252,23 @@ class FullFlowTest {
     void pollControls_toggle_whenDateIsInvalid_repliesRejected() throws Exception {
         FlowRuntime runtime = createRuntime();
         Poll poll = createPollThroughWhenFlow(runtime, "97001", "97002", "2026-11-05", "2026-11-06", "97003");
+        Poll before = pollStore.findById(poll.getId()).orElseThrow();
 
         ButtonInteractionEvent invalidDateVote = voteEvent(poll.getId(), "2026-12-31", "97004");
         runtime.buttonEvents().tryEmitNext(invalidDateVote);
 
         verify(invalidDateVote.reply().withEphemeral(true), timeout(1000))
                 .withContent("Vote rejected. Poll may be closed or date invalid.");
+        Poll after = pollStore.findById(poll.getId()).orElseThrow();
+        assertThat(after.getSelections()).isEqualTo(before.getSelections());
+        assertThat(after.voters()).isEmpty();
         runtime.close();
     }
 
     @Test
     void pollControls_toggleAll_whenPollMissing_repliesRejected() {
         FlowRuntime runtime = createRuntime();
+        int beforeCount = pollStore.openPolls().size();
 
         ButtonInteractionEvent toggleMissing = toggleAllEvent("missing-toggle-poll", "97011");
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
@@ -1241,6 +1279,7 @@ class FullFlowTest {
         runtime.buttonEvents().tryEmitNext(toggleMissing);
 
         verify(replyMono, timeout(1000)).withContent("Toggle all rejected. Poll may be closed or missing.");
+        assertThat(pollStore.openPolls()).hasSize(beforeCount);
         runtime.close();
     }
 
@@ -1264,18 +1303,21 @@ class FullFlowTest {
         runtime.buttonEvents().tryEmitNext(secondClose);
 
         verify(replyMono, timeout(1000)).withContent("Poll is already closed.");
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isTrue();
         runtime.close();
     }
 
     @Test
     void reopenPoll_contextMenu_whenTargetIsNotPoll_repliesExplicitError() {
         FlowRuntime runtime = createRuntime();
+        int beforeCount = pollStore.openPolls().size();
 
         MessageInteractionEvent reopenNotPoll = reopenPollEvent("Reopen poll", "97999", "97031",
                 PermissionSet.of(Permission.ADMINISTRATOR));
         runtime.messageEvents().tryEmitNext(reopenNotPoll);
 
         verify(reopenNotPoll.reply().withEphemeral(true), timeout(1000)).withContent("Selected message is not a poll.");
+        assertThat(pollStore.openPolls()).hasSize(beforeCount);
         runtime.close();
     }
 
@@ -1452,11 +1494,11 @@ class FullFlowTest {
     }
 
     private static ChatInputInteractionEvent configRemindersEvent(String action,
-                                                                   Boolean enabled,
-                                                                   Long intervalHours,
-                                                                   String startTime,
-                                                                   String userId,
-                                                                   String channelId) {
+                                                                  Boolean enabled,
+                                                                  Long intervalHours,
+                                                                  String startTime,
+                                                                  String userId,
+                                                                  String channelId) {
         ApplicationCommandInteractionOption reminders = mock(ApplicationCommandInteractionOption.class);
         when(reminders.getName()).thenReturn("reminders");
         if (action == null) {
@@ -1487,10 +1529,10 @@ class FullFlowTest {
     }
 
     private static ChatInputInteractionEvent configReadyEvent(String action,
-                                                               Boolean enabled,
-                                                               String delay,
-                                                               String userId,
-                                                               String channelId) {
+                                                              Boolean enabled,
+                                                              String delay,
+                                                              String userId,
+                                                              String channelId) {
         ApplicationCommandInteractionOption ready = mock(ApplicationCommandInteractionOption.class);
         when(ready.getName()).thenReturn("ready");
         if (action == null) {
