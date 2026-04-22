@@ -16,6 +16,7 @@ class DateUtilTest {
         assertThat(DateUtil.isValidIsoDate("2025-02-29")).isFalse();
         assertThat(DateUtil.isValidIsoDate("2026/02/28")).isFalse();
         assertThat(DateUtil.isValidIsoDate("")).isFalse();
+        assertThat(DateUtil.isValidIsoDate(null)).isFalse();
     }
 
     @Test
@@ -48,6 +49,12 @@ class DateUtilTest {
 
         assertThat(first).hasSize(100);
         assertThat(second).containsExactlyElementsOf(first);
+    }
+
+    @Test
+    void nextUtcDates_whenNonPositiveDays_returnsEmpty() {
+        assertThat(DateUtil.nextUtcDates(0)).isEmpty();
+        assertThat(DateUtil.nextUtcDates(-5)).isEmpty();
     }
 }
 

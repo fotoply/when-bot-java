@@ -2,6 +2,7 @@ package dev.fotoply.discord.store;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,6 +28,18 @@ class SessionStoreTest {
 
         store.clear("a");
         assertThat(store.get("a")).isNull();
+    }
+
+    @Test
+    void sessionState_setRoleIds_whenNullAndBlankProvided_filtersInvalidEntriesAndPreservesPositiveIndex() {
+        SessionStore store = new SessionStore();
+        SessionStore.Session session = store.getOrCreate("c");
+
+        session.setRoleIds(Arrays.asList(null, "", "   ", "r1", "r1", "r2"));
+        session.setFirstDateStartIndex(4);
+
+        assertThat(session.getRoleIds()).containsExactlyInAnyOrder("r1", "r2");
+        assertThat(session.getFirstDateStartIndex()).isEqualTo(4);
     }
 }
 

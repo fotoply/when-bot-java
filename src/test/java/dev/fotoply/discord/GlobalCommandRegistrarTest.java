@@ -11,8 +11,11 @@ import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Optional;
+import java.net.URL;
+import java.net.URLClassLoader;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -107,6 +110,101 @@ class GlobalCommandRegistrarTest {
         verify(appService, never()).getGuildApplicationCommands(eq(123L), eq(guildSnowflake));
         verify(appService, never()).deleteGuildApplicationCommand(eq(123L), eq(guildSnowflake), ArgumentMatchers.anyLong());
         verify(appService).bulkOverwriteGuildApplicationCommand(eq(123L), eq(guildSnowflake), anyList());
+    }
+
+    @Test
+    void registerCommands_refresh_whenApplicationIdMissing_throwsHelpfulFailure() {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.empty());
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, "");
+
+        assertThrows(NullPointerException.class, registrar::refreshCommands);
+    }
+
+    @Test
+    void registerCommands_refresh_whenNoCommandDefinitionsFound_throwsIOException() throws Exception {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, "");
+        ClassLoader previous = Thread.currentThread().getContextClassLoader();
+        URLClassLoader emptyClassLoader = new URLClassLoader(new URL[0], null);
+        try {
+            Thread.currentThread().setContextClassLoader(emptyClassLoader);
+            assertThrows(java.io.IOException.class, registrar::refreshCommands);
+        } finally {
+            Thread.currentThread().setContextClassLoader(previous);
+            emptyClassLoader.close();
+        }
+    }
+
+    @Test
+    void registerCommands_refresh_whenGuildOverrideNull_routesToGlobalScope() throws Exception {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        when(appService.getGlobalApplicationCommands(eq(123L))).thenReturn(Flux.empty());
+        when(appService.bulkOverwriteGlobalApplicationCommand(eq(123L), anyList())).thenReturn(Flux.just(fakeCommand("61", "when")));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, null);
+        GlobalCommandRegistrar.RefreshCommandsResult result = registrar.refreshCommands();
+
+        assertEquals("global", result.scope());
+        assertEquals(0, result.deletedCount());
+        verify(appService).bulkOverwriteGlobalApplicationCommand(eq(123L), anyList());
+        verify(appService, never()).bulkOverwriteGuildApplicationCommand(eq(123L), ArgumentMatchers.anyLong(), anyList());
+    }
+
+    @Test
+    void registerCommands_refresh_whenNoStaleGlobalCommands_deletedCountIsZero() throws Exception {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        when(appService.getGlobalApplicationCommands(eq(123L))).thenReturn(Flux.just(
+                fakeCommand("101", "when"),
+                fakeCommand("102", "poll"),
+                fakeCommand("103", "remind"),
+                fakeCommand("104", "config")
+        ));
+        when(appService.bulkOverwriteGlobalApplicationCommand(eq(123L), anyList())).thenReturn(Flux.just(fakeCommand("105", "when")));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, "");
+        GlobalCommandRegistrar.RefreshCommandsResult result = registrar.refreshCommands();
+
+        assertEquals("global", result.scope());
+        assertEquals(0, result.deletedCount());
+        verify(appService, never()).deleteGlobalApplicationCommand(eq(123L), ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void registerCommands_refresh_whenNoStaleGuildCommands_deletedCountIsZero() throws Exception {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        long guildSnowflake = 517400705095434242L;
+        when(appService.getGuildApplicationCommands(eq(123L), eq(guildSnowflake))).thenReturn(Flux.just(
+                fakeCommand("201", "when"),
+                fakeCommand("202", "poll"),
+                fakeCommand("203", "remind"),
+                fakeCommand("204", "config")
+        ));
+        when(appService.bulkOverwriteGuildApplicationCommand(eq(123L), eq(guildSnowflake), anyList()))
+                .thenReturn(Flux.just(fakeCommand("205", "poll")));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, Long.toString(guildSnowflake));
+        GlobalCommandRegistrar.RefreshCommandsResult result = registrar.refreshCommands();
+
+        assertEquals("guild", result.scope());
+        assertEquals(0, result.deletedCount());
+        verify(appService, never()).deleteGuildApplicationCommand(eq(123L), eq(guildSnowflake), ArgumentMatchers.anyLong());
     }
 
     private static ApplicationCommandData fakeCommand(String id, String name) {

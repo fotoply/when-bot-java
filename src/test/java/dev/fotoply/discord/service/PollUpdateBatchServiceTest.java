@@ -355,6 +355,46 @@ class PollUpdateBatchServiceTest {
     }
 
     @Test
+    void flushNow_whenRemoteRefreshFails_stillRecordsActivity() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollStore pollStore = mock(PollStore.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-refresh-error", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        poll.setMessageId("2002");
+        when(pollService.findPoll("poll-refresh-error")).thenReturn(Optional.of(poll), Optional.of(poll));
+        when(client.getChannelById(Snowflake.of("1001"))).thenReturn(Mono.error(new RuntimeException("network timeout")));
+
+        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service.flushNow("poll-refresh-error").block();
+
+        verify(pollStore).persistPollSnapshot("poll-refresh-error");
+        verify(pollService).recordPollActivity("poll-refresh-error");
+        verify(client).getChannelById(Snowflake.of("1001"));
+    }
+
+    @Test
+    void flushNow_whenRecordPollActivityFails_swallowsErrorAfterPersistingSnapshot() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollStore pollStore = mock(PollStore.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-activity-error", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        when(pollService.findPoll("poll-activity-error")).thenReturn(Optional.of(poll), Optional.of(poll));
+        org.mockito.Mockito.doThrow(new RuntimeException("activity write failed"))
+                .when(pollService)
+                .recordPollActivity("poll-activity-error");
+
+        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service.flushNow("poll-activity-error").block();
+
+        verify(pollStore).persistPollSnapshot("poll-activity-error");
+        verify(pollService).recordPollActivity("poll-activity-error");
+    }
+
+    @Test
     void constructor_whenEnvBatchDelayIsInvalid_fallsBackWithoutThrowing() {
         String previous = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
         System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "bad-value");

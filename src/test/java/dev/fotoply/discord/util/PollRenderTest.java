@@ -15,6 +15,8 @@ import java.util.Set;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class PollRenderTest {
 
@@ -27,6 +29,7 @@ class PollRenderTest {
 
         assertThat(file).isPresent();
         assertThat(file.orElseThrow().name()).isEqualTo(PollRender.GRID_IMAGE_FILENAME);
+        assertThat(file.orElseThrow().description()).isNull();
     }
 
     @Test
@@ -46,6 +49,17 @@ class PollRenderTest {
     void gridRender_buildGridImageFile_whenViewModeList_returnsEmpty() {
         Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.LIST);
+
+        assertThat(PollRender.buildGridImageFile(poll)).isEmpty();
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenRendererThrowsRuntime_returnsEmpty() {
+        Poll poll = mock(Poll.class);
+        when(poll.getViewMode()).thenReturn(Poll.ViewMode.GRID);
+        when(poll.isClosed()).thenReturn(false);
+        when(poll.getId()).thenReturn("poll-grid-fail");
+        when(poll.voters()).thenThrow(new RuntimeException("render failure"));
 
         assertThat(PollRender.buildGridImageFile(poll)).isEmpty();
     }
@@ -139,6 +153,16 @@ class PollRenderTest {
         assertThat(content).contains("Sun 19/04:");
         assertThat(content).contains("Votes:");
         assertThat(content).doesNotContain("Poll (grid view)");
+    }
+
+    @Test
+    void listRender_buildContent_whenDateIsNonIso_rendersRawDateLabel() {
+        Poll poll = new Poll("poll-non-iso", "channel1", "user1", List.of("not-a-date"), null, 0L);
+        poll.getSelections().get("not-a-date").add("u1");
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).contains("not-a-date: <@u1>");
     }
 
     @Test
@@ -239,6 +263,17 @@ class PollRenderTest {
 
         assertThat(rows).hasSize(1);
         assertThat(rows.getFirst().getChildren()).hasSize(5);
+    }
+
+    @Test
+    void components_buildComponents_whenNoRealDates_keepsNoneButtonAndControlsWithinRows() {
+        Poll poll = new Poll("poll-empty-dates", "channel1", "user1", List.of(), null, 0L);
+
+        List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
+
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst().getChildren()).hasSize(4);
+        assertThat(rows.getFirst().getChildren().getFirst().getData().label().toString()).contains("None of these dates");
     }
 
     @Test

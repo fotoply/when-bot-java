@@ -86,5 +86,12 @@ class EnvTest {
 
         assertThat(Env.getOrDefault("ENV_TEST_KEY", "fallback")).isEqualTo("fallback");
     }
+
+    @Test
+    void envRead_getOrDefault_whenDotEnvPathIsDirectory_handlesReadFailureAndUsesFallback(@TempDir Path tempDir) {
+        Env.setDotEnvPathForTesting(tempDir);
+
+        assertThat(Env.getOrDefault("ENV_TEST_KEY", "fallback")).isEqualTo("fallback");
+    }
 }
 

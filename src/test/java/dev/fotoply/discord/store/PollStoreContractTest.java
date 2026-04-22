@@ -269,6 +269,41 @@ class PollStoreContractTest {
     }
 
     @Test
+    void pollPersistence_setReminderMessageId_whenCleared_persistsNullAcrossReload() throws Exception {
+        Path db = tempDir.resolve("reminder-null.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            pollId = poll.getId();
+            store.setReminderMessageId(pollId, "rem-1");
+            store.setReminderMessageId(pollId, null);
+        }
+
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            assertThat(reloaded.findById(pollId).orElseThrow().getReminderMessageId()).isNull();
+        }
+    }
+
+    @Test
+    void pollLifecycle_closeAndReopen_whenMissingOrAlreadyInState_returnFalse() throws Exception {
+        Path db = tempDir.resolve("close-reopen-guards.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+
+            assertThat(store.closePoll("missing-poll")).isFalse();
+            assertThat(store.reopenPoll("missing-poll")).isFalse();
+
+            assertThat(store.reopenPoll(poll.getId())).isFalse();
+            assertThat(store.closePoll(poll.getId())).isTrue();
+            assertThat(store.closePoll(poll.getId())).isFalse();
+            assertThat(store.reopenPoll(poll.getId())).isTrue();
+            assertThat(store.reopenPoll(poll.getId())).isFalse();
+        }
+    }
+
+    @Test
     void pollPersistence_persistPollSnapshot_whenPollMissing_isNoOp() throws Exception {
         Path db = tempDir.resolve("missing-snapshot.db");
 

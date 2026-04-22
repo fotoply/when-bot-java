@@ -12,6 +12,8 @@ import discord4j.core.object.entity.channel.GuildMessageChannel;
 import discord4j.core.spec.MessageCreateMono;
 import discord4j.discordjson.json.MessageReferenceData;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
+import org.mockito.Mockito;
 import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscriber;
 import reactor.core.CoreSubscriber;
@@ -25,6 +27,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -61,6 +64,24 @@ class ReminderServiceFlowTest {
         };
 
         assertThat(service.sendReminders(false, null).block()).isZero();
+    }
+
+    @Test
+    void sendReminders_whenChannelFilterProvided_processesOnlyMatchingPolls() {
+        Poll keep = new Poll("poll-keep", "2001", "creator", List.of("2026-04-19"), null, 0L);
+        Poll skip = new Poll("poll-skip", "2002", "creator", List.of("2026-04-19"), null, 0L);
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        when(pollStore.openPolls()).thenReturn(List.of(keep, skip));
+
+        ReminderService service = new ReminderService(client, pollStore) {
+            @Override
+            protected Mono<Integer> processPollReminder(Poll poll, boolean force) {
+                return Mono.just("poll-keep".equals(poll.getId()) ? 1 : 99);
+            }
+        };
+
+        assertThat(service.sendReminders(true, "2001").block()).isEqualTo(1);
     }
 
     @Test
@@ -438,16 +459,16 @@ class ReminderServiceFlowTest {
         assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
         verify(pollStore).setReminderMessageId("poll-14", "sent-14");
         verify(pollStore).setChannelConfig(
-                org.mockito.ArgumentMatchers.eq("guild-14"),
-                org.mockito.ArgumentMatchers.eq("1014"),
-                org.mockito.ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SENT),
-                org.mockito.ArgumentMatchers.anyString()
+                ArgumentMatchers.eq("guild-14"),
+                ArgumentMatchers.eq("1014"),
+                ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SENT),
+                ArgumentMatchers.anyString()
         );
         verify(pollStore).setChannelConfig(
-                org.mockito.ArgumentMatchers.eq("guild-14"),
-                org.mockito.ArgumentMatchers.eq("1014"),
-                org.mockito.ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SLOT),
-                org.mockito.ArgumentMatchers.eq("slot-probe")
+                ArgumentMatchers.eq("guild-14"),
+                ArgumentMatchers.eq("1014"),
+                ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SLOT),
+                ArgumentMatchers.eq("slot-probe")
         );
     }
 
@@ -465,23 +486,23 @@ class ReminderServiceFlowTest {
                 "sent-14"
         ) {
             @Override
-            protected String currentSlot(ReminderConfig config, java.time.Instant now) {
+            protected String currentSlot(ReminderConfig config, Instant now) {
                 return null;
             }
         };
 
         assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
         verify(pollStore).setChannelConfig(
-                org.mockito.ArgumentMatchers.eq("guild-14"),
-                org.mockito.ArgumentMatchers.eq("1014"),
-                org.mockito.ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SENT),
-                org.mockito.ArgumentMatchers.anyString()
+                ArgumentMatchers.eq("guild-14"),
+                ArgumentMatchers.eq("1014"),
+                ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SENT),
+                ArgumentMatchers.anyString()
         );
         verify(pollStore, never()).setChannelConfig(
-                org.mockito.ArgumentMatchers.eq("guild-14"),
-                org.mockito.ArgumentMatchers.eq("1014"),
-                org.mockito.ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SLOT),
-                org.mockito.ArgumentMatchers.any()
+                ArgumentMatchers.eq("guild-14"),
+                ArgumentMatchers.eq("1014"),
+                ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SLOT),
+                ArgumentMatchers.any()
         );
     }
 
@@ -492,7 +513,7 @@ class ReminderServiceFlowTest {
         GuildMessageChannel channel = mock(GuildMessageChannel.class);
         Poll poll = new Poll("poll-15", "1015", "creator", List.of("2026-04-19"), null, 0L);
         when(client.getChannelById(Snowflake.of("1015")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
-        org.mockito.Mockito.doThrow(new RuntimeException("persist failed"))
+        Mockito.doThrow(new RuntimeException("persist failed"))
                 .when(pollStore).setReminderMessageId("poll-15", "sent-15");
 
         ProbeReminderService service = new ProbeReminderService(client, pollStore,
@@ -503,16 +524,16 @@ class ReminderServiceFlowTest {
 
         assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
         verify(pollStore).setChannelConfig(
-                org.mockito.ArgumentMatchers.eq("guild-15"),
-                org.mockito.ArgumentMatchers.eq("1015"),
-                org.mockito.ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SENT),
-                org.mockito.ArgumentMatchers.anyString()
+                ArgumentMatchers.eq("guild-15"),
+                ArgumentMatchers.eq("1015"),
+                ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SENT),
+                ArgumentMatchers.anyString()
         );
         verify(pollStore, never()).setChannelConfig(
-                org.mockito.ArgumentMatchers.eq("guild-15"),
-                org.mockito.ArgumentMatchers.eq("1015"),
-                org.mockito.ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SLOT),
-                org.mockito.ArgumentMatchers.eq("slot-probe")
+                ArgumentMatchers.eq("guild-15"),
+                ArgumentMatchers.eq("1015"),
+                ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SLOT),
+                ArgumentMatchers.eq("slot-probe")
         );
     }
 
@@ -536,6 +557,19 @@ class ReminderServiceFlowTest {
     }
 
     @Test
+    void deleteTrackedReminder_whenNoReminderMessageId_returnsWithoutChannelLookup() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        Poll poll = new Poll("poll-del-empty", "1203", "creator", List.of("2026-04-19"), null, 0L);
+
+        ReminderService service = new ReminderService(client, pollStore);
+        service.deleteTrackedReminder(poll).block();
+
+        verify(client, never()).getChannelById(Snowflake.of("1203"));
+        verify(pollStore, never()).setReminderMessageId("poll-del-empty", null);
+    }
+
+    @Test
     void deleteTrackedReminder_whenPersistClearFails_isNonFatal() throws Exception {
         PollStore pollStore = mock(PollStore.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
@@ -547,7 +581,7 @@ class ReminderServiceFlowTest {
         when(client.getChannelById(Snowflake.of("1211")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
         when(channel.getMessageById(Snowflake.of("1212"))).thenReturn(Mono.just(message));
         when(message.delete()).thenReturn(Mono.empty());
-        org.mockito.Mockito.doThrow(new RuntimeException("db failed"))
+        Mockito.doThrow(new RuntimeException("db failed"))
                 .when(pollStore)
                 .setReminderMessageId("poll-del2", null);
 
@@ -574,12 +608,71 @@ class ReminderServiceFlowTest {
         Poll poll = new Poll("poll-invalid-ref", "1301", "creator", List.of("2026-04-19"), null, 0L);
         poll.setMessageId("not-a-snowflake");
 
-        when(channel.createMessage(org.mockito.ArgumentMatchers.contains("Reminder: please respond to the poll above")))
+        when(channel.createMessage(ArgumentMatchers.contains("Reminder: please respond to the poll above")))
                 .thenReturn(createMono);
 
         String firstId = service.sendMentionMessages(channel, poll, Set.of("u1", "u2")).block();
 
         assertThat(firstId).isEqualTo("1302");
+    }
+
+    @Test
+    void sendMentionMessages_whenValidPollMessageId_repliesToPollMessage() {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        MessageCreateMono createMono = completedMessageCreateMono("1303");
+        Poll poll = new Poll("poll-reply-ref", "1301", "creator", List.of("2026-04-19"), null, 0L);
+        poll.setMessageId("1304");
+        when(channel.getId()).thenReturn(Snowflake.of("1301"));
+        when(channel.createMessage(ArgumentMatchers.contains("Reminder: please respond to the poll above")))
+                .thenReturn(createMono);
+
+        String firstId = service.sendMentionMessages(channel, poll, Set.of("u1")).block();
+
+        assertThat(firstId).isEqualTo("1303");
+        verify(createMono).withMessageReference(ArgumentMatchers.any(MessageReferenceData.class));
+    }
+
+    @Test
+    void sendMentionMessages_whenReplyWithMessageReferenceFails_fallsBackToNonReplyMessages() {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        MessageCreateMono failingReplyMono = failedMessageCreateMono(new RuntimeException("cannot reply"));
+        MessageCreateMono fallbackMono = completedMessageCreateMono("1305");
+        Poll poll = new Poll("poll-reply-fail", "1301", "creator", List.of("2026-04-19"), null, 0L);
+        poll.setMessageId("1306");
+        when(channel.getId()).thenReturn(Snowflake.of("1301"));
+        when(channel.createMessage(ArgumentMatchers.contains("Reminder: please respond to the poll above")))
+                .thenReturn(failingReplyMono)
+                .thenReturn(fallbackMono);
+
+        String firstId = service.sendMentionMessages(channel, poll, Set.of("u1")).block();
+
+        assertThat(firstId).isEqualTo("1305");
+        verify(failingReplyMono).withMessageReference(ArgumentMatchers.any(MessageReferenceData.class));
+    }
+
+    @Test
+    void reminderConfig_whenGuildResolutionFails_usesEmptyGuildAndDefaults() {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        when(client.getChannelById(Snowflake.of("1401")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.error(new RuntimeException("guild fetch failed")));
+        when(pollStore.getChannelConfig("", "1401", ChannelConfigKeys.REMINDERS_ENABLED)).thenReturn(Optional.empty());
+        when(pollStore.getChannelConfig("", "1401", ChannelConfigKeys.REMINDERS_INTERVAL_HOURS)).thenReturn(Optional.empty());
+        when(pollStore.getChannelConfig("", "1401", ChannelConfigKeys.REMINDERS_START_TIME)).thenReturn(Optional.empty());
+        when(pollStore.getChannelConfig("", "1401", ChannelConfigKeys.REMINDERS_LAST_SENT)).thenReturn(Optional.empty());
+        when(pollStore.getChannelConfig("", "1401", ChannelConfigKeys.REMINDERS_LAST_SLOT)).thenReturn(Optional.empty());
+
+        ReminderService service = new ReminderService(client, pollStore);
+        ReminderService.ReminderConfig config = service.reminderConfig("1401");
+
+        assertThat(config.guildId()).isEqualTo("");
+        assertThat(config.enabled()).isTrue();
+        assertThat(config.intervalHours()).isEqualTo(24);
+        assertThat(config.startTime()).isNull();
+        assertThat(config.lastSentEpochMs()).isNull();
+        assertThat(config.lastSlot()).isNull();
     }
 
 
@@ -588,25 +681,45 @@ class ReminderServiceFlowTest {
         MessageCreateMono createMono = mock(MessageCreateMono.class);
         Message sent = mock(Message.class, RETURNS_DEEP_STUBS);
         when(sent.getId()).thenReturn(Snowflake.of(messageId));
-        when(createMono.withMessageReference(org.mockito.ArgumentMatchers.any(MessageReferenceData.class))).thenReturn(createMono);
-        org.mockito.Mockito.doAnswer(invocation -> {
+        when(createMono.withMessageReference(ArgumentMatchers.any(MessageReferenceData.class))).thenReturn(createMono);
+        Mockito.doAnswer(invocation -> {
             CoreSubscriber<? super Message> subscriber = invocation.getArgument(0);
             subscriber.onSubscribe(Operators.emptySubscription());
             subscriber.onNext(sent);
             subscriber.onComplete();
             return null;
-        }).when(createMono).subscribe((CoreSubscriber<? super Message>) org.mockito.ArgumentMatchers.any());
-        org.mockito.Mockito.doAnswer(invocation -> {
+        }).when(createMono).subscribe((CoreSubscriber<? super Message>) ArgumentMatchers.any());
+        Mockito.doAnswer(invocation -> {
             Subscriber<? super Message> subscriber = invocation.getArgument(0);
             subscriber.onSubscribe(Operators.emptySubscription());
             subscriber.onNext(sent);
             subscriber.onComplete();
             return null;
-        }).when(createMono).subscribe((Subscriber<? super Message>) org.mockito.ArgumentMatchers.any());
-        when(createMono.flatMap(org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
-            java.util.function.Function<Message, Publisher<?>> mapper = invocation.getArgument(0);
+        }).when(createMono).subscribe((Subscriber<? super Message>) ArgumentMatchers.any());
+        when(createMono.flatMap(ArgumentMatchers.any())).thenAnswer(invocation -> {
+            Function<Message, Publisher<?>> mapper = invocation.getArgument(0);
             return Mono.from(mapper.apply(sent));
         });
+        return createMono;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static MessageCreateMono failedMessageCreateMono(RuntimeException error) {
+        MessageCreateMono createMono = mock(MessageCreateMono.class);
+        when(createMono.withMessageReference(ArgumentMatchers.any(MessageReferenceData.class))).thenReturn(createMono);
+        Mockito.doAnswer(invocation -> {
+            CoreSubscriber<? super Message> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onError(error);
+            return null;
+        }).when(createMono).subscribe((CoreSubscriber<? super Message>) ArgumentMatchers.any());
+        Mockito.doAnswer(invocation -> {
+            Subscriber<? super Message> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onError(error);
+            return null;
+        }).when(createMono).subscribe((Subscriber<? super Message>) ArgumentMatchers.any());
+        when(createMono.flatMap(ArgumentMatchers.any())).thenReturn(Mono.error(error));
         return createMono;
     }
 
@@ -649,7 +762,7 @@ class ReminderServiceFlowTest {
         }
 
         @Override
-        protected String currentSlot(ReminderConfig config, java.time.Instant now) {
+        protected String currentSlot(ReminderConfig config, Instant now) {
             return "slot-probe";
         }
     }

@@ -56,6 +56,20 @@ class ConfigServiceTest {
     }
 
     @Test
+    void remindersSummary_whenIntervalMalformed_fallsBackToDefaultInterval() {
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_ENABLED)).thenReturn(Optional.of("true"));
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_INTERVAL_HOURS)).thenReturn(Optional.of("not-a-number"));
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_START_TIME)).thenReturn(Optional.of("09:00"));
+
+        String summary = configService.remindersSummary(GUILD_ID, CHANNEL_ID);
+
+        assertThat(summary)
+                .contains("enabled: true")
+                .contains("intervalHours: 24")
+                .contains("startTime: 09:00");
+    }
+
+    @Test
     void setReminders_whenIntervalAndClearStart_updatesAndClearsDependentState() {
         String error = configService.setReminders(GUILD_ID, CHANNEL_ID, true, 0L, "clear", true);
 
@@ -75,6 +89,17 @@ class ConfigServiceTest {
     }
 
     @Test
+    void setReminders_whenUpdateStartTimeFalse_doesNotTouchStartTimeConfig() {
+        String error = configService.setReminders(GUILD_ID, CHANNEL_ID, false, 6L, "11:00", false);
+
+        assertThat(error).isNull();
+        verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_ENABLED, "false");
+        verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_INTERVAL_HOURS, "6");
+        verify(pollStore, never()).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_START_TIME, "11:00");
+        verify(pollStore, never()).clearChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_START_TIME);
+    }
+
+    @Test
     void readySummary_whenUnset_usesDefaults() {
         when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_ENABLED)).thenReturn(Optional.empty());
         when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_DELAY_MS)).thenReturn(Optional.empty());
@@ -83,6 +108,18 @@ class ConfigServiceTest {
 
         assertThat(summary)
                 .contains("enabled: true")
+                .contains("delayMs: 300000");
+    }
+
+    @Test
+    void readySummary_whenDelayMalformed_fallsBackToDefaultDelay() {
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_ENABLED)).thenReturn(Optional.of("false"));
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_DELAY_MS)).thenReturn(Optional.of("oops"));
+
+        String summary = configService.readySummary(GUILD_ID, CHANNEL_ID);
+
+        assertThat(summary)
+                .contains("enabled: false")
                 .contains("delayMs: 300000");
     }
 
@@ -100,6 +137,15 @@ class ConfigServiceTest {
         assertThat(error).isNull();
         verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_ENABLED, "false");
         verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_DELAY_MS, "7200000");
+    }
+
+    @Test
+    void setReady_whenUpdateDelayFalse_doesNotPersistDelay() {
+        String error = configService.setReady(GUILD_ID, CHANNEL_ID, true, "15m", false);
+
+        assertThat(error).isNull();
+        verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_ENABLED, "true");
+        verify(pollStore, never()).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_DELAY_MS, "900000");
     }
 
     @Test

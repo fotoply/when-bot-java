@@ -440,6 +440,34 @@ class FullFlowTest {
     }
 
     @Test
+    void pollCommand_whenSubcommandMissing_repliesWithExplicitError() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCommandName()).thenReturn("poll");
+        when(event.getOptions()).thenReturn(List.of());
+        runtime.slashEvents().tryEmitNext(event);
+
+        verify(event.reply().withEphemeral(true), timeout(1000)).withContent("Missing subcommand");
+        runtime.close();
+    }
+
+    @Test
+    void pollCommand_whenSubcommandUnknown_repliesWithExplicitError() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        ApplicationCommandInteractionOption unknown = mock(ApplicationCommandInteractionOption.class);
+        when(event.getCommandName()).thenReturn("poll");
+        when(event.getOptions()).thenReturn(List.of(unknown));
+        when(unknown.getName()).thenReturn("unexpected");
+        runtime.slashEvents().tryEmitNext(event);
+
+        verify(event.reply().withEphemeral(true), timeout(1000)).withContent("Unknown poll subcommand");
+        runtime.close();
+    }
+
+    @Test
     void configDefaultRole_setShowAndClear_persistsAcrossSlashFlow() {
         FlowRuntime runtime = createRuntime();
 
@@ -504,6 +532,32 @@ class FullFlowTest {
     }
 
     @Test
+    void configReminders_setInvalidStartTime_returnsValidationErrorAndDoesNotPersistInvalidValue() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent invalidStart = configRemindersEvent("set", true, 2L, "08:30", "config-user", "92014");
+        runtime.slashEvents().tryEmitNext(invalidStart);
+
+        verify(invalidStart.reply().withEphemeral(true), timeout(1000))
+                .withContent("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
+        assertThat(pollStore.getChannelConfig("99102", "92014", ChannelConfigKeys.REMINDERS_START_TIME)).isEmpty();
+        runtime.close();
+    }
+
+    @Test
+    void configReady_setInvalidDelay_returnsValidationError() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent invalidDelay = configReadyEvent("set", true, "0", "config-user", "92015");
+        runtime.slashEvents().tryEmitNext(invalidDelay);
+
+        verify(invalidDelay.reply().withEphemeral(true), timeout(1000))
+                .withContent("Invalid delay. Use number (minutes) or units like 30s, 5m, 1h, 1d.");
+        assertThat(pollStore.getChannelConfig("99103", "92015", ChannelConfigKeys.READY_DELAY_MS)).isEmpty();
+        runtime.close();
+    }
+
+    @Test
     void pollRepost_whenDestinationProvided_repostsPollAndDeletesOldMessage() throws Exception {
         FlowRuntime runtime = createRuntime();
 
@@ -539,6 +593,201 @@ class FullFlowTest {
 
         verify(oldMessage, timeout(1000)).delete();
 
+        runtime.close();
+    }
+
+    @Test
+    void pollRepost_whenRequesterIsNotCreator_repliesWithAuthorizationError() throws Exception {
+        FlowRuntime runtime = createRuntime();
+
+        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-owner", "93301", "2026-10-23", "2026-10-24", "93302");
+        MessageChannel destinationChannel = mock(MessageChannel.class);
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(
+                client,
+                poll.getId(),
+                "93303",
+                "different-user",
+                "93301",
+                destinationChannel
+        );
+
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Only the poll creator can repost.");
+        assertThat(pollStore.findByMessageId("93302")).isPresent();
+        runtime.close();
+    }
+
+    @Test
+    void pollRepost_withoutDestinationOption_usesCurrentChannel() throws Exception {
+        FlowRuntime runtime = createRuntime();
+
+        String sourceChannelId = "93311";
+        String currentChannelId = "93312";
+        String oldMessageId = "93313";
+        String newMessageId = "93314";
+        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-current", sourceChannelId, "2026-10-25", "2026-10-26", oldMessageId);
+
+        MessageChannel oldChannel = mock(MessageChannel.class);
+        Message oldMessage = mock(Message.class);
+        MessageChannel currentChannel = mock(MessageChannel.class);
+        MessageCreateMono createMono = completedMessageCreateMono(newMessageId);
+
+        when(oldMessage.delete()).thenReturn(Mono.empty());
+        when(oldChannel.getMessageById(Snowflake.of(oldMessageId))).thenReturn(Mono.just(oldMessage));
+        when(client.getChannelById(Snowflake.of(sourceChannelId)).ofType(MessageChannel.class)).thenReturn(Mono.just(oldChannel));
+        when(currentChannel.getId()).thenReturn(Snowflake.of(currentChannelId));
+        when(currentChannel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.withComponents(anyList())).thenReturn(createMono);
+
+        ChatInputInteractionEvent repostEvent = pollRepostEventWithoutDestination(
+                client,
+                poll.getId(),
+                "poll-repost-current",
+                sourceChannelId,
+                currentChannel
+        );
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Poll reposted.");
+        awaitPollLinkedToMessage(newMessageId);
+        verify(oldMessage, timeout(1000)).delete();
+        assertThat(pollStore.findByMessageId(newMessageId)).isPresent();
+        assertThat(pollStore.findByMessageId(newMessageId).orElseThrow().getChannelId()).isEqualTo(currentChannelId);
+
+        runtime.close();
+    }
+
+    @Test
+    void pollRepost_whenDestinationIsNotTextSendable_repliesWithValidationError() throws Exception {
+        FlowRuntime runtime = createRuntime();
+
+        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-invalid-dest", "93321", "2026-10-27", "2026-10-28", "93322");
+        ChatInputInteractionEvent repostEvent = pollRepostEventWithInvalidDestination(
+                client,
+                poll.getId(),
+                "poll-repost-invalid-dest",
+                "93321"
+        );
+
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent.reply().withEphemeral(true), timeout(1000))
+                .withContent("Destination must be a text-sendable channel.");
+        assertThat(pollStore.findByMessageId("93322")).isPresent();
+        runtime.close();
+    }
+
+    @Test
+    void pollRepost_whenPollIsClosed_repostsWithoutDeletingPreviousMessage() throws Exception {
+        FlowRuntime runtime = createRuntime();
+
+        String sourceChannelId = "93331";
+        String destinationChannelId = "93332";
+        String oldMessageId = "93333";
+        String newMessageId = "93334";
+        String creatorId = "poll-repost-closed";
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, sourceChannelId, "2026-10-29", "2026-10-30", oldMessageId);
+
+        ButtonInteractionEvent closeEvent = closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
+        InteractionCallbackSpecDeferEditMono closeDeferMono = mock(InteractionCallbackSpecDeferEditMono.class);
+        when(closeEvent.deferEdit()).thenReturn(closeDeferMono);
+        when(closeDeferMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        runtime.buttonEvents().tryEmitNext(closeEvent);
+        awaitPollClosedState(poll.getId(), true);
+
+        MessageChannel oldChannel = mock(MessageChannel.class);
+        Message oldMessage = mock(Message.class);
+        MessageChannel destinationChannel = mock(MessageChannel.class);
+        MessageCreateMono createMono = completedMessageCreateMono(newMessageId);
+        when(oldChannel.getMessageById(Snowflake.of(oldMessageId))).thenReturn(Mono.just(oldMessage));
+        when(client.getChannelById(Snowflake.of(sourceChannelId)).ofType(MessageChannel.class)).thenReturn(Mono.just(oldChannel));
+        when(destinationChannel.getId()).thenReturn(Snowflake.of(destinationChannelId));
+        when(destinationChannel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.withComponents(anyList())).thenReturn(createMono);
+        when(createMono.withFiles(any(MessageCreateFields.File.class))).thenReturn(createMono);
+        when(client.getChannelById(Snowflake.of(destinationChannelId)).ofType(MessageChannel.class)).thenReturn(Mono.just(destinationChannel));
+
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), destinationChannelId, creatorId, sourceChannelId, destinationChannel);
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Poll reposted.");
+        awaitPollLinkedToMessage(newMessageId);
+        verify(oldMessage, never()).delete();
+        assertThat(pollStore.findByMessageId(newMessageId)).isPresent();
+
+        runtime.close();
+    }
+
+    @Test
+    void pollRepost_whenGridAttachmentIsAvailable_includesAttachmentOnPostedMessage() throws Exception {
+        FlowRuntime runtime = createRuntime();
+
+        String sourceChannelId = "93341";
+        String destinationChannelId = "93342";
+        String oldMessageId = "93343";
+        String newMessageId = "93344";
+        String creatorId = "poll-repost-grid";
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, sourceChannelId, "2026-10-31", "2026-11-01", oldMessageId);
+
+        MessageChannel oldChannel = mock(MessageChannel.class);
+        Message oldMessage = mock(Message.class);
+        MessageChannel destinationChannel = mock(MessageChannel.class);
+        MessageCreateMono createMono = completedMessageCreateMono(newMessageId);
+        MessageCreateFields.File gridFile = mock(MessageCreateFields.File.class);
+
+        when(oldMessage.delete()).thenReturn(Mono.empty());
+        when(oldChannel.getMessageById(Snowflake.of(oldMessageId))).thenReturn(Mono.just(oldMessage));
+        when(client.getChannelById(Snowflake.of(sourceChannelId)).ofType(MessageChannel.class)).thenReturn(Mono.just(oldChannel));
+        when(destinationChannel.getId()).thenReturn(Snowflake.of(destinationChannelId));
+        when(destinationChannel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.withComponents(anyList())).thenReturn(createMono);
+        when(createMono.withFiles(any(MessageCreateFields.File.class))).thenReturn(createMono);
+        when(client.getChannelById(Snowflake.of(destinationChannelId)).ofType(MessageChannel.class)).thenReturn(Mono.just(destinationChannel));
+        doReturn(Mono.just(Optional.of(gridFile)))
+                .when(attachmentService)
+                .buildGridImageFile(any(Poll.class), any(), eq(client));
+
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), destinationChannelId, creatorId, sourceChannelId, destinationChannel);
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Poll reposted.");
+        verify(createMono, timeout(1000)).withFiles(gridFile);
+        awaitPollLinkedToMessage(newMessageId);
+        runtime.close();
+    }
+
+    @Test
+    void remindCommand_unknownSubcommand_repliesWithExplicitError() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent remindUnknown = remindEvent("later", PermissionSet.of(Permission.ADMINISTRATOR), "93401", "93402", "93403");
+        runtime.slashEvents().tryEmitNext(remindUnknown);
+
+        verify(remindUnknown.reply().withEphemeral(true), timeout(1000)).withContent("Unknown remind subcommand");
+        runtime.close();
+    }
+
+    @Test
+    void remindCommand_whenSubcommandMissing_repliesWithExplicitError() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent remindMissingSub = remindEventWithoutSubcommand(PermissionSet.of(Permission.ADMINISTRATOR), "93404", "93405", "93406");
+        runtime.slashEvents().tryEmitNext(remindMissingSub);
+
+        verify(remindMissingSub.reply().withEphemeral(true), timeout(1000)).withContent("Unknown remind subcommand");
+        runtime.close();
+    }
+
+    @Test
+    void remindCommand_whenNonAdmin_repliesAdminOnlyAndSkipsSweep() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent remindNow = remindEvent("now", PermissionSet.none(), "93411", "93412", "93413");
+        runtime.slashEvents().tryEmitNext(remindNow);
+
+        verify(remindNow.reply().withEphemeral(true), timeout(1000)).withContent("Admin only command.");
+        verify(remindNow, never()).deferReply();
         runtime.close();
     }
 
@@ -1854,6 +2103,64 @@ class FullFlowTest {
         return event;
     }
 
+    private static ChatInputInteractionEvent pollRepostEventWithoutDestination(GatewayDiscordClient client,
+                                                                               String pollId,
+                                                                               String userId,
+                                                                               String channelId,
+                                                                               MessageChannel currentChannel) {
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption idOption = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOptionValue idValue = mock(ApplicationCommandInteractionOptionValue.class);
+        Member member = mock(Member.class);
+
+        when(event.getCommandName()).thenReturn("poll");
+        when(event.getOptions()).thenReturn(List.of(sub));
+        when(sub.getName()).thenReturn("repost");
+        when(sub.getOption("id")).thenReturn(Optional.of(idOption));
+        when(idOption.getValue()).thenReturn(Optional.of(idValue));
+        when(idValue.asString()).thenReturn(pollId);
+        when(sub.getOption("channel")).thenReturn(Optional.empty());
+        when(event.getInteraction().getChannel().ofType(MessageChannel.class)).thenReturn(Mono.just(currentChannel));
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of(channelId));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("99311")));
+        when(event.getClient()).thenReturn(client);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        when(member.getBasePermissions()).thenReturn(Mono.just(PermissionSet.of(Permission.ADMINISTRATOR)));
+        return event;
+    }
+
+    private static ChatInputInteractionEvent pollRepostEventWithInvalidDestination(GatewayDiscordClient client,
+                                                                                    String pollId,
+                                                                                    String userId,
+                                                                                    String channelId) {
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption idOption = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOption channelOption = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOptionValue idValue = mock(ApplicationCommandInteractionOptionValue.class);
+        ApplicationCommandInteractionOptionValue channelValue = mock(ApplicationCommandInteractionOptionValue.class, RETURNS_DEEP_STUBS);
+        Member member = mock(Member.class);
+
+        when(event.getCommandName()).thenReturn("poll");
+        when(event.getOptions()).thenReturn(List.of(sub));
+        when(sub.getName()).thenReturn("repost");
+        when(sub.getOption("id")).thenReturn(Optional.of(idOption));
+        when(idOption.getValue()).thenReturn(Optional.of(idValue));
+        when(idValue.asString()).thenReturn(pollId);
+        when(sub.getOption("channel")).thenReturn(Optional.of(channelOption));
+        when(channelOption.getValue()).thenReturn(Optional.of(channelValue));
+        when(channelValue.asChannel().ofType(MessageChannel.class)).thenReturn(Mono.empty());
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of(channelId));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("99321")));
+        when(event.getClient()).thenReturn(client);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        when(member.getBasePermissions()).thenReturn(Mono.just(PermissionSet.of(Permission.ADMINISTRATOR)));
+        return event;
+    }
+
     private static ChatInputInteractionEvent configEvent(String commandName,
                                                          ApplicationCommandInteractionOption subcommand,
                                                          String userId,
@@ -1887,6 +2194,43 @@ class FullFlowTest {
         when(event.deferReply().withEphemeral(true).then(ArgumentMatchers.<Mono<Integer>>any()))
                 .thenAnswer(invocation -> invocation.getArgument(0));
         when(event.editReply(anyString())).thenReturn(mock(InteractionReplyEditMono.class));
+        return event;
+    }
+
+    private static ChatInputInteractionEvent remindEvent(String subcommand,
+                                                         PermissionSet permissions,
+                                                         String channelId,
+                                                         String userId,
+                                                         String guildId) {
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
+        Member member = mock(Member.class);
+
+        when(sub.getName()).thenReturn(subcommand);
+        when(event.getCommandName()).thenReturn("remind");
+        when(event.getOptions()).thenReturn(List.of(sub));
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of(channelId));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of(guildId)));
+        when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        when(member.getBasePermissions()).thenReturn(Mono.just(permissions));
+        return event;
+    }
+
+    private static ChatInputInteractionEvent remindEventWithoutSubcommand(PermissionSet permissions,
+                                                                          String channelId,
+                                                                          String userId,
+                                                                          String guildId) {
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        Member member = mock(Member.class);
+
+        when(event.getCommandName()).thenReturn("remind");
+        when(event.getOptions()).thenReturn(List.of());
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of(channelId));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of(guildId)));
+        when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        when(member.getBasePermissions()).thenReturn(Mono.just(permissions));
         return event;
     }
 

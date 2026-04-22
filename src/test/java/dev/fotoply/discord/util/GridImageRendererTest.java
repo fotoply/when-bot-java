@@ -14,6 +14,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GridImageRendererTest {
 
     @Test
+    void gridRender_render_whenNoVoters_rendersPlaceholderRow() throws Exception {
+        Poll poll = new Poll("poll-empty", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+
+        byte[] png = GridImageRenderer.render(poll, List.of());
+
+        assertThat(png).isNotEmpty();
+        BufferedImage image = ImageIO.read(new ByteArrayInputStream(png));
+        assertThat(image.getHeight()).isGreaterThan(80);
+    }
+
+    @Test
     void gridRender_render_whenPollGridProvided_rendersPngBytes() throws Exception {
         Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19", "2026-04-20"), Set.of("role1"), 0L);
         poll.getSelections().get("2026-04-19").add("u1");
@@ -62,6 +73,30 @@ class GridImageRendererTest {
     }
 
     @Test
+    void gridRender_render_whenProfilesNull_usesUserIdFallbacks() {
+        Poll poll = new Poll("poll2b", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.getSelections().get("2026-04-19").addAll(Set.of("u1", "u2"));
+
+        byte[] png = GridImageRenderer.render(poll, null);
+
+        assertThat(png).isNotEmpty();
+        assertThat(png.length).isGreaterThan(128);
+    }
+
+    @Test
+    void gridRender_render_whenProfileLabelNull_usesUserIdFallbackLabel() {
+        Poll poll = new Poll("poll2c", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.getSelections().get("2026-04-19").add("u1");
+
+        byte[] png = GridImageRenderer.render(
+                poll,
+                List.of(new GridImageRenderer.RowProfile("u1", null, null))
+        );
+
+        assertThat(png).isNotEmpty();
+    }
+
+    @Test
     void gridRender_render_whenDateKeyIsNonIso_usesHeaderTextFallbackWithoutError() {
         Poll poll = new Poll("poll3", "channel1", "user1", List.of("not-a-date"), null, 0L);
         poll.getSelections().get("not-a-date").add("u1");
@@ -85,6 +120,31 @@ class GridImageRendererTest {
         );
 
         assertThat(png).isNotEmpty();
+    }
+
+    @Test
+    void gridRender_render_whenNoneColumnHasVotes_expandsGridWidth() throws Exception {
+        Poll withoutNone = new Poll("poll-width-a", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        withoutNone.getSelections().get("2026-04-19").add("u1");
+
+        Poll withNone = new Poll("poll-width-b", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        withNone.getSelections().get("2026-04-19").add("u1");
+        withNone.getSelections().get(Poll.NONE).add("u1");
+
+        byte[] pngWithoutNone = GridImageRenderer.render(
+                withoutNone,
+                List.of(new GridImageRenderer.RowProfile("u1", "Alpha", null))
+        );
+        byte[] pngWithNone = GridImageRenderer.render(
+                withNone,
+                List.of(new GridImageRenderer.RowProfile("u1", "Alpha", null))
+        );
+
+        BufferedImage imageWithoutNone = ImageIO.read(new ByteArrayInputStream(pngWithoutNone));
+        BufferedImage imageWithNone = ImageIO.read(new ByteArrayInputStream(pngWithNone));
+
+        assertThat(imageWithNone.getWidth()).isGreaterThan(imageWithoutNone.getWidth());
+        assertThat(imageWithNone.getHeight()).isEqualTo(imageWithoutNone.getHeight());
     }
 }
 
