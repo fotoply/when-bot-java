@@ -33,7 +33,6 @@ class PollWorkflowE2ETest {
             assertThat(store.toggleVote(pollId, "2026-04-19", "u3")).isFalse();
             assertThat(store.reopenPoll(pollId)).isTrue();
             assertThat(store.toggleAll(pollId, "u3")).isTrue();
-            store.persistPollSnapshot(pollId);
         }
 
         try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {

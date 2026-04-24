@@ -3,7 +3,6 @@ package dev.fotoply.discord.service;
 import dev.fotoply.discord.Env;
 import dev.fotoply.discord.listeners.PollAttachmentService;
 import dev.fotoply.discord.store.Poll;
-import dev.fotoply.discord.store.PollStore;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.entity.Message;
@@ -35,7 +34,6 @@ public class PollUpdateBatchService {
     private static final long DEFAULT_BATCH_DELAY_MS = 750L;
 
     private final PollService pollService;
-    private final PollStore pollStore;
     private final PollAttachmentService pollAttachmentService;
     private final GatewayDiscordClient client;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
@@ -46,22 +44,19 @@ public class PollUpdateBatchService {
     @Autowired
     public PollUpdateBatchService(
             PollService pollService,
-            PollStore pollStore,
             PollAttachmentService pollAttachmentService,
             GatewayDiscordClient client
     ) {
-        this(pollService, pollStore, pollAttachmentService, client, resolveBatchDelayMs());
+        this(pollService, pollAttachmentService, client, resolveBatchDelayMs());
     }
 
     PollUpdateBatchService(
             PollService pollService,
-            PollStore pollStore,
             PollAttachmentService pollAttachmentService,
             GatewayDiscordClient client,
             long batchDelayMs
     ) {
         this.pollService = pollService;
-        this.pollStore = pollStore;
         this.pollAttachmentService = pollAttachmentService;
         this.client = client;
         this.batchDelayMs = Math.max(0L, batchDelayMs);
@@ -152,21 +147,10 @@ public class PollUpdateBatchService {
             return Mono.<Void>empty();
         }
 
-        return Mono.fromRunnable(() -> {
-                    try {
-                        pollStore.persistPollSnapshot(pollId);
-                    } catch (Exception e) {
-                        throw new PollRefreshException("Failed to persist poll snapshot for " + pollId, e);
-                    }
-                })
-                .then(refreshPollMessage(pollId))
+        return refreshPollMessage(pollId)
                 .then(Mono.<Void>fromRunnable(() -> pollService.recordPollActivity(pollId)))
                 .onErrorResume(error -> {
-                    if (error instanceof PollRefreshException refreshError) {
-                        LOGGER.warn(refreshError.getMessage(), refreshError.getCause());
-                    } else {
-                        LOGGER.warn("Failed flushing poll {}", pollId, error);
-                    }
+                    LOGGER.warn("Failed flushing poll {}", pollId, error);
                     return Mono.<Void>fromRunnable(() -> {
                     });
                 });
@@ -237,12 +221,6 @@ public class PollUpdateBatchService {
         private boolean running;
         private boolean dirty;
         private CompletableFuture<Void> completion = CompletableFuture.completedFuture(null);
-    }
-
-    private static final class PollRefreshException extends RuntimeException {
-        private PollRefreshException(String message, Throwable cause) {
-            super(message, cause);
-        }
     }
 }
 

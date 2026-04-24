@@ -10,8 +10,13 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -53,8 +58,9 @@ class PollStoreContractTest {
             assertThat(updated.getSelections().get("2026-04-19")).doesNotContain("u1");
 
             assertThat(store.toggleVote(poll.getId(), "2026-04-20", "u1")).isTrue();
-            assertThat(updated.getSelections().get("2026-04-20")).contains("u1");
-            assertThat(updated.getSelections().get(Poll.NONE)).doesNotContain("u1");
+            Poll afterSecondToggle = store.findById(poll.getId()).orElseThrow();
+            assertThat(afterSecondToggle.getSelections().get("2026-04-20")).contains("u1");
+            assertThat(afterSecondToggle.getSelections().get(Poll.NONE)).doesNotContain("u1");
         }
     }
 
@@ -82,7 +88,75 @@ class PollStoreContractTest {
     }
 
     @Test
-    void pollVoting_persistPollSnapshot_whenVotesMutatedInMemory_flushesDurableState() throws Exception {
+    void pollReads_findById_whenCallerMutatesReturnedPoll_doesNotMutateStoredState() throws Exception {
+        Path db = tempDir.resolve("detached-read.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll created = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            String pollId = created.getId();
+
+            Poll detached = store.findById(pollId).orElseThrow();
+            detached.setClosed(true);
+            detached.setMessageId("mutated-message");
+            detached.getSelections().get("2026-04-19").add("u1");
+
+            Poll reRead = store.findById(pollId).orElseThrow();
+            assertThat(reRead.isClosed()).isFalse();
+            assertThat(reRead.getMessageId()).isNull();
+            assertThat(reRead.getSelections().get("2026-04-19")).doesNotContain("u1");
+        }
+    }
+
+    @Test
+    void pollVoting_toggleVote_whenStoreReopened_persistsImmediatelyWithoutSnapshotFlush() throws Exception {
+        Path db = tempDir.resolve("toggle-immediate-persist.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            pollId = poll.getId();
+            assertThat(store.toggleVote(pollId, "2026-04-19", "u1")).isTrue();
+        }
+
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = reloaded.findById(pollId).orElseThrow();
+            assertThat(poll.getSelections().get("2026-04-19")).contains("u1");
+        }
+    }
+
+    @Test
+    void pollVoting_toggleVote_whenConcurrentRequestsApplied_persistsThreadSafeFinalState() throws Exception {
+        Path db = tempDir.resolve("toggle-concurrent.db");
+        String pollId;
+        int toggleCount = 25;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            pollId = poll.getId();
+
+            ExecutorService pool = Executors.newFixedThreadPool(8);
+            try {
+                List<Future<Boolean>> futures = new ArrayList<>();
+                for (int i = 0; i < toggleCount; i++) {
+                    futures.add(pool.submit(() -> store.toggleVote(pollId, "2026-04-19", "u1")));
+                }
+
+                for (Future<Boolean> future : futures) {
+                    assertThat(future.get(5, TimeUnit.SECONDS)).isTrue();
+                }
+            } finally {
+                pool.shutdownNow();
+            }
+        }
+
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = reloaded.findById(pollId).orElseThrow();
+            assertThat(poll.getSelections().get("2026-04-19")).contains("u1");
+        }
+    }
+
+    @Test
+    void pollVoting_whenWritesApplied_persistImmediatelyAcrossReload() throws Exception {
         Path db = tempDir.resolve("snapshot-flush.db");
         String pollId;
 
@@ -90,16 +164,6 @@ class PollStoreContractTest {
             Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20"), null);
             pollId = poll.getId();
             assertThat(store.toggleVote(pollId, "2026-04-19", "u1")).isTrue();
-        }
-
-        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = reloaded.findById(pollId).orElseThrow();
-            assertThat(poll.getSelections().get("2026-04-19")).doesNotContain("u1");
-        }
-
-        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            assertThat(store.toggleVote(pollId, "2026-04-19", "u1")).isTrue();
-            store.persistPollSnapshot(pollId);
         }
 
         try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
@@ -300,16 +364,6 @@ class PollStoreContractTest {
             assertThat(store.closePoll(poll.getId())).isFalse();
             assertThat(store.reopenPoll(poll.getId())).isTrue();
             assertThat(store.reopenPoll(poll.getId())).isFalse();
-        }
-    }
-
-    @Test
-    void pollPersistence_persistPollSnapshot_whenPollMissing_isNoOp() throws Exception {
-        Path db = tempDir.resolve("missing-snapshot.db");
-
-        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            store.persistPollSnapshot("missing-poll");
-            assertThat(store.findById("missing-poll")).isEmpty();
         }
     }
 

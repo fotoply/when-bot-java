@@ -63,62 +63,55 @@ class PollUpdateBatchServiceTest {
     }
 
     @Test
-    void flushNow_whenPollExists_persistsSnapshotAndTriggersReadyActivity() throws Exception {
+    void flushNow_whenPollExists_triggersReadyActivity() {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
         Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 25L);
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 25L);
         service.flushNow("poll-1").block();
 
-        verify(pollStore, times(1)).persistPollSnapshot("poll-1");
         verify(pollService, times(1)).recordPollActivity("poll-1");
     }
 
     @Test
     void scheduleRefresh_whenDelayIsZero_flushesImmediately() throws Exception {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
         Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 0L);
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 0L);
         service.scheduleRefresh("poll-1");
 
-        verify(pollStore, timeout(1_500).times(1)).persistPollSnapshot("poll-1");
         verify(pollService, timeout(1_500).times(1)).recordPollActivity("poll-1");
     }
 
     @Test
     void scheduleRefresh_whenCanceledBeforeDelay_doesNotFlush() throws Exception {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
         Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 350L);
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 350L);
         service.scheduleRefresh("poll-1");
         service.cancel("poll-1");
 
         Thread.sleep(500L);
-        verify(pollStore, times(0)).persistPollSnapshot("poll-1");
         verify(pollService, times(0)).recordPollActivity("poll-1");
     }
 
     @Test
-    void scheduleRefresh_whenBurstThenFlushedEarly_batchesToSingleSnapshotWriteAndSingleMessageEdit() throws Exception {
+    void scheduleRefresh_whenBurstThenFlushedEarly_batchesToSingleMessageEdit() throws Exception {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
         GuildMessageChannel channel = mock(GuildMessageChannel.class);
@@ -137,7 +130,6 @@ class PollUpdateBatchServiceTest {
         AtomicInteger messageEditCount = new AtomicInteger(0);
         service = new CountingPollUpdateBatchService(
                 pollService,
-                pollStore,
                 attachmentService,
                 client,
                 120L,
@@ -149,11 +141,9 @@ class PollUpdateBatchServiceTest {
         service.scheduleRefresh("poll-1");
         service.flushNow("poll-1").block();
 
-        verify(pollStore, times(1)).persistPollSnapshot("poll-1");
         verify(pollService, times(1)).recordPollActivity("poll-1");
 
         Thread.sleep(250L);
-        verify(pollStore, times(1)).persistPollSnapshot("poll-1");
         verify(pollService, times(1)).recordPollActivity("poll-1");
         assertEquals(1, messageEditCount.get());
     }
@@ -239,7 +229,6 @@ class PollUpdateBatchServiceTest {
 
             service = spy(new PollUpdateBatchService(
                     pollService,
-                    pollStore,
                     attachmentService,
                     client,
                     1L
@@ -282,42 +271,19 @@ class PollUpdateBatchServiceTest {
     @Test
     void flushNow_whenPollMissing_isNoOp() throws Exception {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
         when(pollService.findPoll("poll-missing")).thenReturn(Optional.empty());
 
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-missing").block();
 
-        verify(pollStore, never()).persistPollSnapshot("poll-missing");
         verify(pollService, never()).recordPollActivity("poll-missing");
-    }
-
-    @Test
-    void flushNow_whenSnapshotPersistFails_swallowsErrorAndSkipsActivityRecord() throws Exception {
-        PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
-        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
-        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
-
-        Poll poll = new Poll("poll-persist-fail", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
-        when(pollService.findPoll("poll-persist-fail")).thenReturn(Optional.of(poll));
-        org.mockito.Mockito.doThrow(new RuntimeException("disk full"))
-                .when(pollStore)
-                .persistPollSnapshot("poll-persist-fail");
-
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
-        service.flushNow("poll-persist-fail").block();
-
-        verify(pollStore).persistPollSnapshot("poll-persist-fail");
-        verify(pollService, never()).recordPollActivity("poll-persist-fail");
     }
 
     @Test
     void flushNow_whenPollDisappearsBeforeMessageRefresh_stillRecordsActivity() throws Exception {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
@@ -327,10 +293,9 @@ class PollUpdateBatchServiceTest {
                 .thenReturn(Optional.of(poll))
                 .thenReturn(Optional.empty());
 
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-refresh-missing").block();
 
-        verify(pollStore).persistPollSnapshot("poll-refresh-missing");
         verify(pollService).recordPollActivity("poll-refresh-missing");
         verify(client, never()).getChannelById(any(Snowflake.class));
     }
@@ -338,7 +303,6 @@ class PollUpdateBatchServiceTest {
     @Test
     void flushNow_whenPollHasBlankMessageId_skipsRemoteRefreshAndRecordsActivity() throws Exception {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
@@ -346,10 +310,9 @@ class PollUpdateBatchServiceTest {
         poll.setMessageId("   ");
         when(pollService.findPoll("poll-blank-message")).thenReturn(Optional.of(poll), Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-blank-message").block();
 
-        verify(pollStore).persistPollSnapshot("poll-blank-message");
         verify(pollService).recordPollActivity("poll-blank-message");
         verify(client, never()).getChannelById(any(Snowflake.class));
     }
@@ -357,7 +320,6 @@ class PollUpdateBatchServiceTest {
     @Test
     void flushNow_whenRemoteRefreshFails_stillRecordsActivity() throws Exception {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
@@ -366,18 +328,16 @@ class PollUpdateBatchServiceTest {
         when(pollService.findPoll("poll-refresh-error")).thenReturn(Optional.of(poll), Optional.of(poll));
         when(client.getChannelById(Snowflake.of("1001"))).thenReturn(Mono.error(new RuntimeException("network timeout")));
 
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-refresh-error").block();
 
-        verify(pollStore).persistPollSnapshot("poll-refresh-error");
         verify(pollService).recordPollActivity("poll-refresh-error");
         verify(client).getChannelById(Snowflake.of("1001"));
     }
 
     @Test
-    void flushNow_whenRecordPollActivityFails_swallowsErrorAfterPersistingSnapshot() throws Exception {
+    void flushNow_whenRecordPollActivityFails_swallowsError() throws Exception {
         PollService pollService = mock(PollService.class);
-        PollStore pollStore = mock(PollStore.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
@@ -387,10 +347,9 @@ class PollUpdateBatchServiceTest {
                 .when(pollService)
                 .recordPollActivity("poll-activity-error");
 
-        service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client, 10L);
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-activity-error").block();
 
-        verify(pollStore).persistPollSnapshot("poll-activity-error");
         verify(pollService).recordPollActivity("poll-activity-error");
     }
 
@@ -400,12 +359,11 @@ class PollUpdateBatchServiceTest {
         System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "bad-value");
         try {
             PollService pollService = mock(PollService.class);
-            PollStore pollStore = mock(PollStore.class);
             PollAttachmentService attachmentService = mock(PollAttachmentService.class);
             GatewayDiscordClient client = mock(GatewayDiscordClient.class);
             when(pollService.findPoll("poll-env")).thenReturn(Optional.empty());
 
-            service = new PollUpdateBatchService(pollService, pollStore, attachmentService, client);
+            service = new PollUpdateBatchService(pollService, attachmentService, client);
             service.scheduleRefresh("poll-env");
             service.cancel("poll-env");
         } finally {
@@ -423,13 +381,12 @@ class PollUpdateBatchServiceTest {
 
         private CountingPollUpdateBatchService(
                 PollService pollService,
-                PollStore pollStore,
                 PollAttachmentService pollAttachmentService,
                 GatewayDiscordClient client,
                 long batchDelayMs,
                 AtomicInteger messageEditCount
         ) {
-            super(pollService, pollStore, pollAttachmentService, client, batchDelayMs);
+            super(pollService, pollAttachmentService, client, batchDelayMs);
             this.messageEditCount = messageEditCount;
         }
 
