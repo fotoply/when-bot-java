@@ -100,6 +100,14 @@ class ConfigServiceTest {
     }
 
     @Test
+    void setReminders_whenStartTimeValid_setsChannelConfig() {
+        String error = configService.setReminders(GUILD_ID, CHANNEL_ID, null, null, "08:00", true);
+
+        assertThat(error).isNull();
+        verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_START_TIME, "08:00");
+    }
+
+    @Test
     void readySummary_whenUnset_usesDefaults() {
         when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_ENABLED)).thenReturn(Optional.empty());
         when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_DELAY_MS)).thenReturn(Optional.empty());
@@ -126,6 +134,13 @@ class ConfigServiceTest {
     @Test
     void setReady_whenDelayInvalid_returnsValidationError() {
         String error = configService.setReady(GUILD_ID, CHANNEL_ID, null, "0s", true);
+
+        assertThat(error).isEqualTo("Invalid delay. Use number (minutes) or units like 30s, 5m, 1h, 1d.");
+    }
+
+    @Test
+    void setReady_whenDelayIsNullButParseable_returnsValidationError() {
+        String error = configService.setReady(GUILD_ID, CHANNEL_ID, null, "", true);
 
         assertThat(error).isEqualTo("Invalid delay. Use number (minutes) or units like 30s, 5m, 1h, 1d.");
     }

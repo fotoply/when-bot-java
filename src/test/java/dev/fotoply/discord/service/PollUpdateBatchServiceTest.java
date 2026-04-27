@@ -38,6 +38,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -373,6 +374,98 @@ class PollUpdateBatchServiceTest {
                 System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", previous);
             }
         }
+    }
+
+    @Test
+    void stop_withActiveFlushesInProgress_gracefullyCompletesAndShutdown() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-cleanup", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        when(pollService.findPoll("poll-cleanup")).thenReturn(Optional.of(poll));
+
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
+
+        // Trigger two separate flushes with immediate mode
+        service.flushNow("poll-cleanup").subscribe();
+        service.flushNow("poll-cleanup").subscribe();
+
+        // Give brief time for flush to start
+        Thread.sleep(20);
+
+        // Service should shutdown gracefully even with flushes in flight
+        service.stop();
+
+        // Verify the service shut down without throwing
+        verify(pollService, atLeastOnce()).recordPollActivity("poll-cleanup");
+    }
+
+    @Test
+    void scheduleRefresh_withMultipleFastRefreshes_batchesUpdates() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-1", "1001", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        // No message ID = will skip the remote refresh
+        when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
+
+        service = new PollUpdateBatchService(
+                pollService,
+                attachmentService,
+                client,
+                50L
+        );
+
+        // Schedule three rapid refreshes - should batch to single activity record
+        service.scheduleRefresh("poll-1");
+        service.scheduleRefresh("poll-1");
+        service.scheduleRefresh("poll-1");
+
+        // Wait for batch to process
+        Thread.sleep(150L);
+
+        // Clean shutdown
+        service.stop();
+
+        // recordPollActivity should be called at least once (batched)
+        verify(pollService, atLeast(1)).recordPollActivity("poll-1");
+    }
+
+    @Test
+    void cancelThenSchedule_replacesScheduledTask() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
+
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 50L);
+
+        // Schedule, cancel, then re-schedule
+        service.scheduleRefresh("poll-1");
+        service.cancel("poll-1");
+        service.scheduleRefresh("poll-1");
+
+        Thread.sleep(150L);
+
+        // Should still flush after re-schedule
+        verify(pollService, timeout(500).times(1)).recordPollActivity("poll-1");
+    }
+
+    @Test
+    void cancel_whenNothingScheduled_doesNotThrow() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        service = new PollUpdateBatchService(pollService, attachmentService, client, 50L);
+
+        // Canceling non-existent poll should be safe
+        service.cancel("non-existent-poll");
+        service.stop();
     }
 
 

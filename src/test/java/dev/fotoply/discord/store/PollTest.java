@@ -61,7 +61,22 @@ class PollTest {
 
         assertThat(poll.voters()).containsExactlyInAnyOrder("u1", "u2", "u3", "u4");
     }
+
+    @Test
+    void setChannelId_updatesChannelId() {
+        Poll poll = new Poll("poll-f", "channel-f", "creator-f", List.of("2026-04-19"), null, 0L);
+
+        assertThat(poll.getChannelId()).isEqualTo("channel-f");
+
+        poll.setChannelId("channel-new");
+        assertThat(poll.getChannelId()).isEqualTo("channel-new");
+    }
+
+    @Test
+    void getCreatedAt_returnsConstructorValue() {
+        long now = System.currentTimeMillis();
+        Poll poll = new Poll("poll-g", "channel-g", "creator-g", List.of("2026-04-19"), null, now);
+
+        assertThat(poll.getCreatedAt()).isEqualTo(now);
+    }
 }
-
-
-
