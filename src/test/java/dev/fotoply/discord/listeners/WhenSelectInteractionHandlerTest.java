@@ -2,12 +2,12 @@ package dev.fotoply.discord.listeners;
 
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.SessionStore;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.event.domain.interaction.SelectMenuInteractionEvent;
-import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.SelectMenu;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.MessageChannel;
@@ -23,25 +23,21 @@ import reactor.core.publisher.Operators;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 class WhenSelectInteractionHandlerTest {
 
     @Test
-    @SuppressWarnings({"unchecked", "rawtypes"})
     void firstSelect_whenNavigationSelected_editsPagedMenus() {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        ReminderService reminderService = mock(ReminderService.class);
+        when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDateStartIndex(0);
         session.setFirstDate("2026-04-20");
@@ -57,7 +53,7 @@ class WhenSelectInteractionHandlerTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn("u1");
         when(event.getValues()).thenReturn(List.of(InteractionIds.NAV_FIRST_NEXT));
 
-        new WhenSelectInteractionHandler(pollService, attachmentService).handleSelect(event).block();
+        new WhenSelectInteractionHandler(pollService, attachmentService, reminderService).handleSelect(event).block();
 
         verify(event.edit().withContent("Select a date range")).withComponents(anyList());
         assertThat(session.getFirstDateStartIndex()).isEqualTo(23);
@@ -67,6 +63,8 @@ class WhenSelectInteractionHandlerTest {
     void lastSelect_whenCreatePollThrows_isSwallowed() throws Exception {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        ReminderService reminderService = mock(ReminderService.class);
+        when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
 
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-05-01");
@@ -87,7 +85,7 @@ class WhenSelectInteractionHandlerTest {
         when(channel.getId()).thenReturn(Snowflake.of("2002"));
         when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
 
-        new WhenSelectInteractionHandler(pollService, attachmentService).handleSelect(event).block();
+        new WhenSelectInteractionHandler(pollService, attachmentService, reminderService).handleSelect(event).block();
 
         verify(channel, never()).createMessage(anyString());
     }
@@ -96,6 +94,8 @@ class WhenSelectInteractionHandlerTest {
     void lastSelect_whenPostingFailsAndCleanupThrows_isSwallowed() throws Exception {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        ReminderService reminderService = mock(ReminderService.class);
+        when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
 
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-05-02");
@@ -123,7 +123,7 @@ class WhenSelectInteractionHandlerTest {
         when(channel.createMessage(anyString())).thenReturn(failedCreateMono);
         when(failedCreateMono.withComponents(anyList())).thenReturn(failedCreateMono);
 
-        new WhenSelectInteractionHandler(pollService, attachmentService).handleSelect(event).block();
+        new WhenSelectInteractionHandler(pollService, attachmentService, reminderService).handleSelect(event).block();
 
         verify(pollService).removePoll("poll-1");
     }
@@ -132,6 +132,8 @@ class WhenSelectInteractionHandlerTest {
     void lastSelect_whenGridAttachmentPresent_addsFileAndHandlesPersistFailure() throws Exception {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        ReminderService reminderService = mock(ReminderService.class);
+        when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
         SessionStore.Session session = new SessionStore.Session();
@@ -165,7 +167,7 @@ class WhenSelectInteractionHandlerTest {
         when(createMono.withComponents(anyList())).thenReturn(createMono);
         when(createMono.withFiles(any(MessageCreateFields.File.class))).thenReturn(createMono);
 
-        new WhenSelectInteractionHandler(pollService, attachmentService).handleSelect(event).block();
+        new WhenSelectInteractionHandler(pollService, attachmentService, reminderService).handleSelect(event).block();
 
         verify(createMono).withFiles(any(MessageCreateFields.File.class));
         verify(pollService).linkPollMessage("poll-2", "2202", "2203");

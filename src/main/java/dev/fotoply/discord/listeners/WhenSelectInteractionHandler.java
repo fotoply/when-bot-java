@@ -2,6 +2,7 @@ package dev.fotoply.discord.listeners;
 
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.SessionStore;
 import dev.fotoply.discord.util.PollRender;
@@ -18,6 +19,7 @@ import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 @Component
 public class WhenSelectInteractionHandler {
@@ -26,10 +28,12 @@ public class WhenSelectInteractionHandler {
 
     private final PollService pollService;
     private final PollAttachmentService pollAttachmentService;
+    private final ReminderService reminderService;
 
-    public WhenSelectInteractionHandler(PollService pollService, PollAttachmentService pollAttachmentService) {
+    public WhenSelectInteractionHandler(PollService pollService, PollAttachmentService pollAttachmentService, ReminderService reminderService) {
         this.pollService = pollService;
         this.pollAttachmentService = pollAttachmentService;
+        this.reminderService = reminderService;
     }
 
     public Mono<Void> handleSelect(SelectMenuInteractionEvent event) {
@@ -152,15 +156,19 @@ public class WhenSelectInteractionHandler {
                                 }
 
                                 Poll poll = pollService.createPollForDateRange(channel.getId().asString(), userId, range, session.getRoleIds());
-                                return pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
-                                        .flatMap(gridImage -> {
-                                            MessageCreateMono createMono = channel.createMessage(PollRender.buildContent(poll))
-                                                    .withComponents(PollRender.buildComponents(poll));
-                                            if (gridImage.isPresent()) {
-                                                createMono = createMono.withFiles(gridImage.get());
-                                            }
-                                            return createMono;
-                                        })
+                                Mono<Set<String>> nonRespondersMono = reminderService == null
+                                        ? Mono.just(Set.of())
+                                        : reminderService.nonRespondersForPoll(poll).defaultIfEmpty(Set.of());
+                                return nonRespondersMono
+                                        .flatMap(nonResponders -> pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
+                                                .flatMap(gridImage -> {
+                                                    MessageCreateMono createMono = channel.createMessage(PollRender.buildContent(poll, nonResponders))
+                                                            .withComponents(PollRender.buildComponents(poll));
+                                                    if (gridImage.isPresent()) {
+                                                        createMono = createMono.withFiles(gridImage.get());
+                                                    }
+                                                    return createMono;
+                                                }))
                                         .flatMap(posted -> {
                                             try {
                                                 pollService.linkPollMessage(poll.getId(), channel.getId().asString(), posted.getId().asString());

@@ -46,6 +46,16 @@ class PollRenderTest {
     }
 
     @Test
+    void gridRender_buildContent_whenNotYetVotedIdsProvided_includesMissingFooter() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), Set.of("1234567890"), 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        String content = PollRender.buildContent(poll, List.of("u4", "u5"));
+
+        assertThat(content).startsWith("<@&1234567890>\nPoll (grid view)\nNot yet voted: <@u4> <@u5>");
+    }
+
+    @Test
     void gridRender_buildGridImageFile_whenViewModeList_returnsEmpty() {
         Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.LIST);
@@ -185,6 +195,16 @@ class PollRenderTest {
         String content = PollRender.buildContent(poll);
 
         assertThat(content).contains("Votes: <@u1> <@u2>");
+    }
+
+    @Test
+    void listRender_buildContent_whenNotYetVotedIdsProvided_includesMissingFooter() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), Set.of("1234567890"), 0L);
+        poll.getSelections().get("2026-04-19").add("u1");
+
+        String content = PollRender.buildContent(poll, List.of("u3", "u2"));
+
+        assertThat(content).contains("Not yet voted: <@u2> <@u3>");
     }
 
     @Test

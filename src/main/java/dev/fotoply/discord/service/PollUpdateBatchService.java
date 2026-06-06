@@ -3,6 +3,7 @@ package dev.fotoply.discord.service;
 import dev.fotoply.discord.Env;
 import dev.fotoply.discord.listeners.PollAttachmentService;
 import dev.fotoply.discord.store.Poll;
+import dev.fotoply.discord.util.PollRender;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.entity.Message;
@@ -17,15 +18,9 @@ import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
+import java.util.Set;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
-
-import dev.fotoply.discord.util.PollRender;
 
 @Service
 public class PollUpdateBatchService {
@@ -35,6 +30,7 @@ public class PollUpdateBatchService {
 
     private final PollService pollService;
     private final PollAttachmentService pollAttachmentService;
+    private final ReminderService reminderService;
     private final GatewayDiscordClient client;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final ConcurrentHashMap<String, ScheduledFuture<?>> pending = new ConcurrentHashMap<>();
@@ -45,21 +41,14 @@ public class PollUpdateBatchService {
     public PollUpdateBatchService(
             PollService pollService,
             PollAttachmentService pollAttachmentService,
+            ReminderService reminderService,
             GatewayDiscordClient client
-    ) {
-        this(pollService, pollAttachmentService, client, resolveBatchDelayMs());
-    }
-
-    PollUpdateBatchService(
-            PollService pollService,
-            PollAttachmentService pollAttachmentService,
-            GatewayDiscordClient client,
-            long batchDelayMs
     ) {
         this.pollService = pollService;
         this.pollAttachmentService = pollAttachmentService;
+        this.reminderService = reminderService;
         this.client = client;
-        this.batchDelayMs = Math.max(0L, batchDelayMs);
+        this.batchDelayMs = Math.max(0L, resolveBatchDelayMs());
     }
 
     public void scheduleRefresh(String pollId) {
@@ -106,7 +95,7 @@ public class PollUpdateBatchService {
         FlushState state = flushStates.computeIfAbsent(pollId, _ -> new FlushState());
         boolean shouldStartDrain = false;
         CompletableFuture<Void> completion;
-        synchronized (state) {
+        synchronized (state.lock) {
             state.dirty = true;
             if (!state.running) {
                 state.running = true;
@@ -125,12 +114,12 @@ public class PollUpdateBatchService {
     private Mono<Void> drainFlushQueue(String pollId, FlushState state) {
         return Mono.defer(() -> {
             boolean shouldFlush;
-            synchronized (state) {
+            synchronized (state.lock) {
                 shouldFlush = state.dirty;
                 state.dirty = false;
             }
             if (!shouldFlush) {
-                synchronized (state) {
+                synchronized (state.lock) {
                     state.running = false;
                     state.completion.complete(null);
                 }
@@ -144,14 +133,14 @@ public class PollUpdateBatchService {
     protected Mono<Void> flushPoll(String pollId) {
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null) {
-            return Mono.<Void>empty();
+            return Mono.empty();
         }
 
         return refreshPollMessage(pollId)
                 .then(Mono.<Void>fromRunnable(() -> pollService.recordPollActivity(pollId)))
                 .onErrorResume(error -> {
                     LOGGER.warn("Failed flushing poll {}", pollId, error);
-                    return Mono.<Void>fromRunnable(() -> {
+                    return Mono.fromRunnable(() -> {
                     });
                 });
     }
@@ -159,10 +148,10 @@ public class PollUpdateBatchService {
     private Mono<Void> refreshPollMessage(String pollId) {
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null) {
-            return Mono.<Void>empty();
+            return Mono.empty();
         }
         if (poll.getMessageId() == null || poll.getMessageId().isBlank()) {
-            return Mono.<Void>empty();
+            return Mono.empty();
         }
 
         return client.getChannelById(Snowflake.of(poll.getChannelId()))
@@ -174,23 +163,26 @@ public class PollUpdateBatchService {
                                 .flatMap(guildId -> editPollMessage(poll, message, guildId))))
                 .onErrorResume(error -> {
                     LOGGER.warn("Failed refreshing poll message for {}", pollId, error);
-                    return Mono.<Void>fromRunnable(() -> {
+                    return Mono.fromRunnable(() -> {
                     });
                 });
     }
 
     protected Mono<Void> editPollMessage(Poll poll, Message message, Optional<Snowflake> guildId) {
-        return pollAttachmentService.buildGridImageFile(poll, guildId, client)
+        Mono<Set<String>> nonRespondersMono = reminderService == null
+                ? Mono.just(Set.of())
+                : reminderService.nonRespondersForPoll(poll).defaultIfEmpty(Set.of());
+        return nonRespondersMono.flatMap(nonResponders -> pollAttachmentService.buildGridImageFile(poll, guildId, client)
                 .flatMap(gridImage -> {
                     MessageEditMono editMono = message.edit()
-                            .withContentOrNull(PollRender.buildContent(poll))
+                            .withContentOrNull(PollRender.buildContent(poll, nonResponders))
                             .withComponents(PollRender.buildComponents(poll))
                             .withAttachmentsOrNull(List.of());
                     if (gridImage.isPresent()) {
                         editMono = editMono.withFiles(gridImage.get());
                     }
                     return editMono.then();
-                });
+                }));
     }
 
     private static long resolveBatchDelayMs() {
@@ -208,7 +200,7 @@ public class PollUpdateBatchService {
         scheduler.shutdownNow();
         pending.clear();
         flushStates.forEach((_, state) -> {
-            synchronized (state) {
+            synchronized (state.lock) {
                 state.running = false;
                 state.dirty = false;
                 state.completion.complete(null);
@@ -218,6 +210,7 @@ public class PollUpdateBatchService {
     }
 
     private static final class FlushState {
+        private final Object lock = new Object();
         private boolean running;
         private boolean dirty;
         private CompletableFuture<Void> completion = CompletableFuture.completedFuture(null);

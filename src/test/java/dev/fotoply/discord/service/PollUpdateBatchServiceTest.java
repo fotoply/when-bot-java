@@ -31,6 +31,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,6 +57,28 @@ class PollUpdateBatchServiceTest {
 
     private PollUpdateBatchService service;
 
+    private static PollUpdateBatchService newBatchUpdateService(PollService pollService, PollAttachmentService attachmentService, GatewayDiscordClient client) {
+        ReminderService reminderService = mock(ReminderService.class);
+        when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
+        return new PollUpdateBatchService(pollService, attachmentService, reminderService, client);
+    }
+
+    private static PollUpdateBatchService newBatchUpdateService(PollService pollService, PollAttachmentService attachmentService, GatewayDiscordClient client, long delayMs) {
+        String previous = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+        System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", String.valueOf(delayMs));
+        try {
+            ReminderService reminderService = mock(ReminderService.class);
+            when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
+            return new PollUpdateBatchService(pollService, attachmentService, reminderService, client);
+        } finally {
+            if (previous == null) {
+                System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+            } else {
+                System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", previous);
+            }
+        }
+    }
+
     @AfterEach
     void cleanup() {
         if (service != null) {
@@ -72,7 +95,7 @@ class PollUpdateBatchServiceTest {
         Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 25L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 25L);
         service.flushNow("poll-1").block();
 
         verify(pollService, times(1)).recordPollActivity("poll-1");
@@ -87,7 +110,7 @@ class PollUpdateBatchServiceTest {
         Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 0L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 0L);
         service.scheduleRefresh("poll-1");
 
         verify(pollService, timeout(1_500).times(1)).recordPollActivity("poll-1");
@@ -102,7 +125,7 @@ class PollUpdateBatchServiceTest {
         Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 350L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 350L);
         service.scheduleRefresh("poll-1");
         service.cancel("poll-1");
 
@@ -228,7 +251,7 @@ class PollUpdateBatchServiceTest {
                 }
             }));
 
-            service = spy(new PollUpdateBatchService(
+            service = spy(newBatchUpdateService(
                     pollService,
                     attachmentService,
                     client,
@@ -276,7 +299,7 @@ class PollUpdateBatchServiceTest {
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
         when(pollService.findPoll("poll-missing")).thenReturn(Optional.empty());
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-missing").block();
 
         verify(pollService, never()).recordPollActivity("poll-missing");
@@ -294,7 +317,7 @@ class PollUpdateBatchServiceTest {
                 .thenReturn(Optional.of(poll))
                 .thenReturn(Optional.empty());
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-refresh-missing").block();
 
         verify(pollService).recordPollActivity("poll-refresh-missing");
@@ -311,7 +334,7 @@ class PollUpdateBatchServiceTest {
         poll.setMessageId("   ");
         when(pollService.findPoll("poll-blank-message")).thenReturn(Optional.of(poll), Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-blank-message").block();
 
         verify(pollService).recordPollActivity("poll-blank-message");
@@ -329,7 +352,7 @@ class PollUpdateBatchServiceTest {
         when(pollService.findPoll("poll-refresh-error")).thenReturn(Optional.of(poll), Optional.of(poll));
         when(client.getChannelById(Snowflake.of("1001"))).thenReturn(Mono.error(new RuntimeException("network timeout")));
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-refresh-error").block();
 
         verify(pollService).recordPollActivity("poll-refresh-error");
@@ -348,7 +371,7 @@ class PollUpdateBatchServiceTest {
                 .when(pollService)
                 .recordPollActivity("poll-activity-error");
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-activity-error").block();
 
         verify(pollService).recordPollActivity("poll-activity-error");
@@ -364,7 +387,7 @@ class PollUpdateBatchServiceTest {
             GatewayDiscordClient client = mock(GatewayDiscordClient.class);
             when(pollService.findPoll("poll-env")).thenReturn(Optional.empty());
 
-            service = new PollUpdateBatchService(pollService, attachmentService, client);
+            service = newBatchUpdateService(pollService, attachmentService, client);
             service.scheduleRefresh("poll-env");
             service.cancel("poll-env");
         } finally {
@@ -385,7 +408,7 @@ class PollUpdateBatchServiceTest {
         Poll poll = new Poll("poll-cleanup", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-cleanup")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 10L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 10L);
 
         // Trigger two separate flushes with immediate mode
         service.flushNow("poll-cleanup").subscribe();
@@ -411,7 +434,7 @@ class PollUpdateBatchServiceTest {
         // No message ID = will skip the remote refresh
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(
+        service = newBatchUpdateService(
                 pollService,
                 attachmentService,
                 client,
@@ -442,7 +465,7 @@ class PollUpdateBatchServiceTest {
         Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 50L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 50L);
 
         // Schedule, cancel, then re-schedule
         service.scheduleRefresh("poll-1");
@@ -461,7 +484,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        service = new PollUpdateBatchService(pollService, attachmentService, client, 50L);
+        service = newBatchUpdateService(pollService, attachmentService, client, 50L);
 
         // Canceling non-existent poll should be safe
         service.cancel("non-existent-poll");
@@ -479,7 +502,7 @@ class PollUpdateBatchServiceTest {
                 long batchDelayMs,
                 AtomicInteger messageEditCount
         ) {
-            super(pollService, pollAttachmentService, client, batchDelayMs);
+            super(pollService, pollAttachmentService, mock(ReminderService.class), client);
             this.messageEditCount = messageEditCount;
         }
 

@@ -6,6 +6,7 @@ import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.Button;
 import discord4j.core.object.component.TopLevelMessageComponent;
 import discord4j.core.spec.MessageCreateFields;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -24,7 +25,12 @@ public final class PollRender {
     }
 
     public static String buildContent(Poll poll) {
+        return buildContent(poll, Set.of());
+    }
+
+    public static String buildContent(Poll poll, Collection<String> notYetVotedIds) {
         String roleMentionPrefix = roleMentionPrefix(poll);
+        String notYetVotedLine = buildNotYetVotedLine(notYetVotedIds);
 
         if (poll.getViewMode() == Poll.ViewMode.GRID && !poll.isClosed()) {
             StringBuilder grid = new StringBuilder();
@@ -33,6 +39,9 @@ public final class PollRender {
             if (poll.isClosed()) {
                 grid.append(" (closed)");
             }
+            if (!notYetVotedLine.isEmpty()) {
+                grid.append('\n').append(notYetVotedLine);
+            }
             return grid.toString();
         }
 
@@ -40,12 +49,13 @@ public final class PollRender {
         String header = buildHeader(roleMentionPrefix, poll);
         String votesLine = buildVotesLine(allCurrentVoters);
         Set<String> noneUsers = poll.getSelections().getOrDefault(Poll.NONE, Set.of());
+        String notYetVotedSection = notYetVotedLine.isEmpty() ? null : notYetVotedLine + '\n';
 
         List<String> fullDateLines = buildDateLinesFull(poll, allCurrentVoters);
         if (!noneUsers.isEmpty()) {
             fullDateLines.add(buildNoneLineWithMentions(noneUsers));
         }
-        String fullContent = assembleContent(header, fullDateLines, votesLine, false);
+        String fullContent = assembleContent(header, fullDateLines, votesLine, notYetVotedSection, false);
         if (fullContent.length() <= DISCORD_MESSAGE_LIMIT) {
             return fullContent;
         }
@@ -54,7 +64,7 @@ public final class PollRender {
         if (!noneUsers.isEmpty()) {
             compactDateLines.add(buildNoneLineWithCount(noneUsers.size()));
         }
-        String compactContent = assembleContent(header, compactDateLines, votesLine, false);
+        String compactContent = assembleContent(header, compactDateLines, votesLine, notYetVotedSection, false);
         if (compactContent.length() <= DISCORD_MESSAGE_LIMIT) {
             return compactContent;
         }
@@ -78,7 +88,7 @@ public final class PollRender {
         }
 
         boolean truncated = reducedDateLines.size() < compactDateLines.size();
-        return assembleContent(header, reducedDateLines, votesLine, truncated);
+        return assembleContent(header, reducedDateLines, votesLine, notYetVotedSection, truncated);
     }
 
     private static String buildHeader(String roleMentionPrefix, Poll poll) {
@@ -89,6 +99,16 @@ public final class PollRender {
         return "Votes: " + voters.stream().sorted().map(id -> "<@" + id + ">")
                 .reduce((a, b) -> a + " " + b)
                 .orElse("(none)");
+    }
+
+    private static String buildNotYetVotedLine(Collection<String> notYetVotedIds) {
+        if (notYetVotedIds == null || notYetVotedIds.isEmpty()) {
+            return "";
+        }
+        String mentions = notYetVotedIds.stream().filter(Objects::nonNull).distinct().sorted().map(id -> "<@" + id + ">")
+                .reduce((a, b) -> a + " " + b)
+                .orElse("");
+        return mentions.isEmpty() ? "" : "Not yet voted: " + mentions;
     }
 
     private static List<String> buildDateLinesFull(Poll poll, Set<String> allCurrentVoters) {
@@ -123,13 +143,16 @@ public final class PollRender {
         return "- None of these dates: " + noneVoteCount + " votes\n";
     }
 
-    private static String assembleContent(String header, List<String> dateLines, String votesLine, boolean addTruncationMarker) {
+    private static String assembleContent(String header, List<String> dateLines, String votesLine, @Nullable String footerLine, boolean addTruncationMarker) {
         StringBuilder out = new StringBuilder(header);
         dateLines.forEach(out::append);
         if (addTruncationMarker) {
             out.append(TRUNCATED_MARKER);
         }
         out.append(votesLine);
+        if (footerLine != null) {
+            out.append('\n').append(footerLine);
+        }
         return out.toString();
     }
 

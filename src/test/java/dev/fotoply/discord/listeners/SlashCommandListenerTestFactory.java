@@ -45,12 +45,12 @@ final class SlashCommandListenerTestFactory {
                 permissionService,
                 pollUpdateBatchService
         );
-        WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, pollAttachmentService);
+        WhenSelectInteractionHandler whenSelectInteractionHandler = new WhenSelectInteractionHandler(pollService, pollAttachmentService, reminderService);
         PollReconciliationHandler pollReconciliationHandler = new PollReconciliationHandler(pollService);
 
         List<SlashCommandHandler> slashHandlers = List.of(
                 new WhenCommandHandler(pollService),
-                new PollCommandHandler(pollService, pollAttachmentService),
+                new PollCommandHandler(pollService, pollAttachmentService, reminderService),
                 new RemindCommandHandler(reminderService, permissionService),
                 new ConfigCommandHandler(configService, permissionService, mock(GlobalCommandRegistrar.class))
         );

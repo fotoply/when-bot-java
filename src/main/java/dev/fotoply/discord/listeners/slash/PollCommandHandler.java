@@ -2,6 +2,7 @@ package dev.fotoply.discord.listeners.slash;
 
 import dev.fotoply.discord.listeners.PollAttachmentService;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.util.PollRender;
 import discord4j.common.util.Snowflake;
@@ -17,6 +18,7 @@ import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 @Component
 public class PollCommandHandler implements SlashCommandHandler {
@@ -25,10 +27,12 @@ public class PollCommandHandler implements SlashCommandHandler {
 
     private final PollService pollService;
     private final PollAttachmentService pollAttachmentService;
+    private final ReminderService reminderService;
 
-    public PollCommandHandler(PollService pollService, PollAttachmentService pollAttachmentService) {
+    public PollCommandHandler(PollService pollService, PollAttachmentService pollAttachmentService, ReminderService reminderService) {
         this.pollService = pollService;
         this.pollAttachmentService = pollAttachmentService;
+        this.reminderService = reminderService;
     }
 
     @Override
@@ -109,37 +113,41 @@ public class PollCommandHandler implements SlashCommandHandler {
     }
 
     private Mono<Void> repostToChannel(ChatInputInteractionEvent event, Poll poll, MessageChannel channel) {
-        return pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
-                .flatMap(gridImage -> {
-                    MessageCreateMono createMono = channel.createMessage(PollRender.buildContent(poll))
-                            .withComponents(PollRender.buildComponents(poll));
-                    if (gridImage.isPresent()) {
-                        createMono = createMono.withFiles(gridImage.get());
-                    }
+        Mono<Set<String>> nonRespondersMono = reminderService == null
+                ? Mono.just(Set.of())
+                : reminderService.nonRespondersForPoll(poll).defaultIfEmpty(Set.of());
+        return nonRespondersMono
+                .flatMap(nonResponders -> pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
+                        .flatMap(gridImage -> {
+                            MessageCreateMono createMono = channel.createMessage(PollRender.buildContent(poll, nonResponders))
+                                    .withComponents(PollRender.buildComponents(poll));
+                            if (gridImage.isPresent()) {
+                                createMono = createMono.withFiles(gridImage.get());
+                            }
 
-                    return createMono.flatMap(message -> {
-                        if (!poll.isClosed() && poll.getMessageId() != null) {
-                            event.getClient().getChannelById(Snowflake.of(poll.getChannelId()))
-                                    .ofType(MessageChannel.class)
-                                    .flatMap(ch -> ch.getMessageById(Snowflake.of(poll.getMessageId())))
-                                    .flatMap(Message::delete)
-                                    .onErrorResume(deleteError -> {
-                                        LOGGER.warn("Failed deleting previous poll message {} during repost for poll {}", poll.getMessageId(), poll.getId(), deleteError);
-                                        return Mono.empty();
-                                    })
-                                    .subscribe();
-                        }
+                            return createMono.flatMap(message -> {
+                                if (!poll.isClosed() && poll.getMessageId() != null) {
+                                    event.getClient().getChannelById(Snowflake.of(poll.getChannelId()))
+                                            .ofType(MessageChannel.class)
+                                            .flatMap(ch -> ch.getMessageById(Snowflake.of(poll.getMessageId())))
+                                            .flatMap(Message::delete)
+                                            .onErrorResume(deleteError -> {
+                                                LOGGER.warn("Failed deleting previous poll message {} during repost for poll {}", poll.getMessageId(), poll.getId(), deleteError);
+                                                return Mono.empty();
+                                            })
+                                            .subscribe();
+                                }
 
-                        try {
-                            pollService.linkPollMessage(poll.getId(), channel.getId().asString(), message.getId().asString());
-                        } catch (Exception e) {
-                            return Mono.error(e);
-                        }
-                        return event.reply()
-                                .withEphemeral(true)
-                                .withContent("Poll reposted.");
-                    });
-                });
+                                try {
+                                    pollService.linkPollMessage(poll.getId(), channel.getId().asString(), message.getId().asString());
+                                } catch (Exception e) {
+                                    return Mono.error(e);
+                                }
+                                return event.reply()
+                                        .withEphemeral(true)
+                                        .withContent("Poll reposted.");
+                            });
+                        }));
     }
 }
 
