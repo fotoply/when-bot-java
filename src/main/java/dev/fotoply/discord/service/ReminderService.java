@@ -197,7 +197,7 @@ public class ReminderService {
 
                     return client.getChannelById(Snowflake.of(channelId))
                             .ofType(GuildMessageChannel.class)
-                            .flatMap(channel -> deleteTrackedReminder(poll)
+                            .flatMap(channel -> deleteTrackedReminder(channel, poll)
                                     .then(sendMentionMessages(channel, poll, nonResponders).defaultIfEmpty(""))
                                     .flatMap(firstReminderId -> {
                                         if (!firstReminderId.isBlank()) {
@@ -231,7 +231,16 @@ public class ReminderService {
 
         return client.getChannelById(Snowflake.of(poll.getChannelId()))
                 .ofType(GuildMessageChannel.class)
-                .flatMap(channel -> channel.getMessageById(Snowflake.of(previousMessageId)))
+                .flatMap(channel -> deleteTrackedReminder(channel, poll));
+    }
+
+    protected Mono<Void> deleteTrackedReminder(GuildMessageChannel channel, Poll poll) {
+        String previousMessageId = poll.getReminderMessageId();
+        if (previousMessageId == null || previousMessageId.isBlank()) {
+            return Mono.empty();
+        }
+
+        return channel.getMessageById(Snowflake.of(previousMessageId))
                 .flatMap(Message::delete)
                 .onErrorResume(deleteError -> {
                     LOGGER.warn("Failed to delete prior reminder message {} for poll {}", previousMessageId, poll.getId(), deleteError);

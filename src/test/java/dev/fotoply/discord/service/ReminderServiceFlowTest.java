@@ -310,7 +310,9 @@ class ReminderServiceFlowTest {
         GuildMessageChannel channel = mock(GuildMessageChannel.class, RETURNS_DEEP_STUBS);
         Guild guild = mock(Guild.class, RETURNS_DEEP_STUBS);
         when(pollStore.openPolls()).thenReturn(List.of(poll));
-        when(client.getChannelById(Snowflake.of("1003")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel), Mono.empty());
+        when(client.getChannelById(Snowflake.of("1003")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.just(channel))
+                .thenReturn(Mono.empty());
         when(channel.getGuild()).thenReturn(Mono.just(guild));
         when(guild.getId().asString()).thenReturn("guild-3");
         when(pollStore.getChannelConfig("guild-3", "1003", ChannelConfigKeys.REMINDERS_ENABLED)).thenReturn(Optional.of("true"));
@@ -535,6 +537,42 @@ class ReminderServiceFlowTest {
                 ArgumentMatchers.eq(ChannelConfigKeys.REMINDERS_LAST_SLOT),
                 ArgumentMatchers.eq("slot-probe")
         );
+    }
+
+    @Test
+    void processPollReminder_whenReminderAlreadyTracked_usesResolvedChannelToDeleteItBeforeSending() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        Message previousReminder = mock(Message.class);
+        Poll poll = new Poll("poll-16", "1016", "creator", List.of("2026-04-19"), null, 0L);
+        poll.setReminderMessageId("900016");
+        MessageCreateMono createMono = completedMessageCreateMono("900017");
+
+        when(client.getChannelById(Snowflake.of("1016")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.just(channel))
+                .thenReturn(Mono.empty());
+        when(channel.getMessageById(Snowflake.of("900016"))).thenReturn(Mono.just(previousReminder));
+        when(previousReminder.delete()).thenReturn(Mono.empty());
+        when(channel.getId()).thenReturn(Snowflake.of("1016"));
+        when(channel.createMessage(ArgumentMatchers.contains("Reminder: please respond to the poll")))
+                .thenReturn(createMono);
+
+        ReminderService service = new ReminderService(client, pollStore) {
+            @Override
+            public Mono<Set<String>> nonRespondersForPoll(Poll ignored) {
+                return Mono.just(Set.of("u1"));
+            }
+
+            @Override
+            protected ReminderConfig reminderConfig(String channelId) {
+                return new ReminderConfig("guild-16", true, 24, null, null, null);
+            }
+        };
+
+        assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
+        verify(previousReminder).delete();
+        verify(pollStore).setReminderMessageId("poll-16", "900017");
     }
 
     @Test
