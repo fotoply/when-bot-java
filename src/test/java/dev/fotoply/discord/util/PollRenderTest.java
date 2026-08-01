@@ -107,6 +107,43 @@ class PollRenderTest {
     }
 
     @Test
+    void gridRender_buildGridImageFile_whenSingleStreamDrainedTwice_replaysFullImage() throws Exception {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
+
+        // Discord4J hands the same stream to a retried request, so a second drain of one stream is
+        // what decides whether a retry uploads the image or a 0-byte attachment.
+        try (InputStream stream = file.inputStream()) {
+            byte[] firstPass = stream.readAllBytes();
+            byte[] secondPass = stream.readAllBytes();
+
+            assertThat(firstPass.length).isGreaterThan(0);
+            assertThat(secondPass).isEqualTo(firstPass);
+        }
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenStreamReadByteByByte_endsEachPassAtEof() throws Exception {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
+
+        try (InputStream stream = file.inputStream()) {
+            int available = stream.available();
+            int read = 0;
+            while (stream.read() != -1) {
+                read++;
+            }
+
+            assertThat(read).isEqualTo(available);
+            assertThat(stream.available()).isEqualTo(available);
+        }
+    }
+
+    @Test
     void roleMention_buildContent_whenRoleSpecificPoll_includesRoleMentionPrefix() {
         Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), Set.of("1234567890"), 0L);
 
@@ -222,7 +259,38 @@ class PollRenderTest {
         assertThat(content.length()).isLessThanOrEqualTo(2000);
         assertThat(content).contains("Votes: <@u1> <@u2>");
         assertThat(content).doesNotContain("Votes: 2");
-        assertThat(content).contains("- 2026-05-");
+        assertThat(content).contains("2026-05-", ": 2 votes");
+    }
+
+    @Test
+    void listRender_buildContent_whenCompactAndAllVotersOnDate_marksStarHighlight() {
+        List<String> dates = IntStream.rangeClosed(1, 160)
+                .mapToObj(i -> "2026-05-" + String.format("%02d", (i % 28) + 1) + "-" + i)
+                .toList();
+        Poll poll = new Poll("poll-compact-star", "channel1", "user1", dates, null, 0L);
+        for (String date : dates) {
+            poll.getSelections().put(date, new LinkedHashSet<>(Set.of("u1", "u2")));
+        }
+        poll.getSelections().put(dates.getFirst(), new LinkedHashSet<>(Set.of("u1")));
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+        assertThat(content).contains("- " + dates.getFirst() + ": 1 votes");
+        assertThat(content).contains("⭐ " + dates.get(1) + ": 2 votes");
+    }
+
+    @Test
+    void listRender_buildContent_whenCompactAndNobodyVoted_leavesEveryDateUnstarred() {
+        List<String> dates = IntStream.rangeClosed(1, 260)
+                .mapToObj(i -> "2026-07-" + String.format("%02d", (i % 28) + 1) + "-" + i)
+                .toList();
+        Poll poll = new Poll("poll-compact-empty", "channel1", "user1", dates, null, 0L);
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).contains(": 0 votes");
+        assertThat(content).doesNotContain("⭐");
     }
 
     @Test

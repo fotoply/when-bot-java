@@ -23,10 +23,12 @@ import reactor.core.publisher.Mono;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -290,6 +292,56 @@ class PollUpdateBatchServiceTest {
                 System.setProperty("WHEN_DB_PATH", previousDbPath);
             }
         }
+    }
+
+    @Test
+    void flushNow_whenCallersRaceOnTheSamePoll_keepsFlushesSerialAndDropsNone() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        AtomicInteger inFlight = new AtomicInteger();
+        AtomicInteger peakInFlight = new AtomicInteger();
+        AtomicInteger flushCount = new AtomicInteger();
+
+        service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+            @Override
+            protected Mono<@NonNull Void> flushPoll(String pollId) {
+                return Mono.fromRunnable(() -> {
+                    peakInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+                    try {
+                        Thread.sleep(2L);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        inFlight.decrementAndGet();
+                        flushCount.incrementAndGet();
+                    }
+                });
+            }
+        };
+
+        int callers = 16;
+        ExecutorService executor = Executors.newFixedThreadPool(callers);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> callerResults = new ArrayList<>();
+        for (int i = 0; i < callers; i++) {
+            callerResults.add(executor.submit(() -> {
+                start.await();
+                // A caller only returns once a flush that saw its request has finished; a dropped
+                // request would hang here instead of completing.
+                service.flushNow("poll-concurrent").block(Duration.ofSeconds(5));
+                return null;
+            }));
+        }
+        start.countDown();
+        for (Future<?> callerResult : callerResults) {
+            callerResult.get(10, TimeUnit.SECONDS);
+        }
+        executor.shutdownNow();
+
+        assertThat(peakInFlight.get()).isEqualTo(1);
+        assertThat(flushCount.get()).isGreaterThanOrEqualTo(1);
     }
 
     @Test

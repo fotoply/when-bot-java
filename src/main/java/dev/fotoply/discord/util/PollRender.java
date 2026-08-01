@@ -60,7 +60,7 @@ public final class PollRender {
             return fullContent;
         }
 
-        List<String> compactDateLines = buildDateLinesCompact(poll);
+        List<String> compactDateLines = buildDateLinesCompact(poll, allCurrentVoters);
         if (!noneUsers.isEmpty()) {
             compactDateLines.add(buildNoneLineWithCount(noneUsers.size()));
         }
@@ -124,10 +124,14 @@ public final class PollRender {
         return lines;
     }
 
-    private static List<String> buildDateLinesCompact(Poll poll) {
+    private static List<String> buildDateLinesCompact(Poll poll, Set<String> allCurrentVoters) {
         List<String> lines = new ArrayList<>();
         for (String date : poll.getRealDates()) {
-            lines.add("- " + displayDate(date) + ": " + poll.getSelections().getOrDefault(date, Set.of()).size() + " votes\n");
+            Set<String> voters = poll.getSelections().getOrDefault(date, Set.of());
+            // Dropping the mentions must not drop the "everyone is available" marker: the compact
+            // view is exactly the case where it is hardest to spot the winning date by eye.
+            boolean all = !allCurrentVoters.isEmpty() && voters.containsAll(allCurrentVoters);
+            lines.add((all ? "⭐ " : "- ") + displayDate(date) + ": " + voters.size() + " votes\n");
         }
         return lines;
     }
@@ -192,7 +196,6 @@ public final class PollRender {
                 LOGGER.warn("Grid renderer returned empty PNG bytes for poll {}", poll.getId());
                 return Optional.empty();
             }
-            // Use a file wrapper that returns a new stream each call to avoid empty uploads on retries.
             return Optional.of(new ReusableGridFile(png));
         } catch (RuntimeException error) {
             LOGGER.warn("Failed to build grid image for poll {}", poll.getId(), error);
@@ -219,7 +222,54 @@ public final class PollRender {
 
         @Override
         public InputStream inputStream() {
-            return new ByteArrayInputStream(png);
+            return new ReplayableInputStream(png);
+        }
+    }
+
+    /**
+     * Discord4J turns a {@link MessageCreateFields.File} into a single {@code InputStream} when it
+     * assembles the multipart body, and that same request object is re-sent by its rate limit retry
+     * and by reactor-netty's connection retry. Netty drains the stream without closing it, so a plain
+     * {@link ByteArrayInputStream} is already at EOF on the second attempt and Discord ends up storing
+     * a 0-byte poll-grid.png. Rewinding once a read pass hits the end lets every attempt upload the
+     * whole image; within a pass the usual read-until-minus-one contract is unchanged.
+     */
+    private static final class ReplayableInputStream extends InputStream {
+        private final byte[] data;
+        private int position;
+
+        private ReplayableInputStream(byte[] data) {
+            this.data = data;
+        }
+
+        @Override
+        public int read() {
+            if (position >= data.length) {
+                position = 0;
+                return -1;
+            }
+            return data[position++] & 0xFF;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) {
+            Objects.checkFromIndexSize(offset, length, buffer.length);
+            if (length == 0) {
+                return 0;
+            }
+            if (position >= data.length) {
+                position = 0;
+                return -1;
+            }
+            int count = Math.min(length, data.length - position);
+            System.arraycopy(data, position, buffer, offset, count);
+            position += count;
+            return count;
+        }
+
+        @Override
+        public int available() {
+            return data.length - position;
         }
     }
 

@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Service
@@ -91,39 +92,55 @@ public class PollUpdateBatchService {
         }
     }
 
+    // Every mutation of a FlushState happens inside a flushStates remapping function, so the map's
+    // per-key lock is what keeps a poll to a single drain loop. Guarding the state with its own lock
+    // instead leaves a window between "look the state up" and "claim it" in which one caller can
+    // queue an update nobody drains, or two callers can each start a drain and edit the same message
+    // at once - which is how a poll ends up with a stale or half-applied refresh.
     private Mono<Void> requestFlush(String pollId) {
-        FlushState state = flushStates.computeIfAbsent(pollId, _ -> new FlushState());
-        boolean shouldStartDrain = false;
-        CompletableFuture<Void> completion;
-        synchronized (state.lock) {
-            state.dirty = true;
-            if (!state.running) {
-                state.running = true;
-                state.completion = new CompletableFuture<>();
-                shouldStartDrain = true;
-            }
-            completion = state.completion;
-        }
+        AtomicReference<CompletableFuture<Void>> completion = new AtomicReference<>();
+        AtomicBoolean shouldStartDrain = new AtomicBoolean(false);
 
-        if (shouldStartDrain) {
+        FlushState state = flushStates.compute(pollId, (_, existing) -> {
+            FlushState current = existing == null ? new FlushState() : existing;
+            current.dirty = true;
+            if (!current.running) {
+                current.running = true;
+                current.completion = new CompletableFuture<>();
+                shouldStartDrain.set(true);
+            }
+            completion.set(current.completion);
+            return current;
+        });
+
+        if (shouldStartDrain.get()) {
             drainFlushQueue(pollId, state).subscribe();
         }
-        return Mono.fromFuture(completion);
+        return Mono.fromFuture(completion.get());
     }
 
     private Mono<Void> drainFlushQueue(String pollId, FlushState state) {
         return Mono.defer(() -> {
-            boolean shouldFlush;
-            synchronized (state.lock) {
-                shouldFlush = state.dirty;
-                state.dirty = false;
-            }
-            if (!shouldFlush) {
-                synchronized (state.lock) {
-                    state.running = false;
-                    state.completion.complete(null);
+            AtomicBoolean keepDraining = new AtomicBoolean(false);
+
+            flushStates.compute(pollId, (_, current) -> {
+                if (current != state) {
+                    // Shutdown dropped this state, or replaced it. Either way this drain is done.
+                    return current;
                 }
-                flushStates.remove(pollId, state);
+                if (current.dirty) {
+                    current.dirty = false;
+                    keepDraining.set(true);
+                    return current;
+                }
+                current.running = false;
+                // Retiring the state and releasing ownership in the same step is what stops a late
+                // requestFlush from adopting a state that is already on its way out of the map.
+                return null;
+            });
+
+            if (!keepDraining.get()) {
+                state.completion.complete(null);
                 return Mono.empty();
             }
             return flushPoll(pollId).then(drainFlushQueue(pollId, state));
@@ -199,18 +216,16 @@ public class PollUpdateBatchService {
     public void stop() {
         scheduler.shutdownNow();
         pending.clear();
-        flushStates.forEach((_, state) -> {
-            synchronized (state.lock) {
-                state.running = false;
-                state.dirty = false;
-                state.completion.complete(null);
-            }
-        });
+        flushStates.forEach((pollId, _) -> flushStates.computeIfPresent(pollId, (_, state) -> {
+            state.running = false;
+            state.dirty = false;
+            state.completion.complete(null);
+            return null;
+        }));
         flushStates.clear();
     }
 
     private static final class FlushState {
-        private final Object lock = new Object();
         private boolean running;
         private boolean dirty;
         private CompletableFuture<Void> completion = CompletableFuture.completedFuture(null);
