@@ -1200,6 +1200,7 @@ class FullFlowTest {
             MessageEditMono editMono = mock(MessageEditMono.class);
             when(client.getChannelById(Snowflake.of(channelId)).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(guildChannel));
             when(guildChannel.getMessageById(Snowflake.of(poll.getMessageId()))).thenReturn(Mono.just(message));
+            when(guildChannel.getMembers()).thenReturn(Flux.empty());
             when(guildChannel.getGuild()).thenReturn(Mono.empty());
             when(message.edit()).thenReturn(editMono);
             when(editMono.withContentOrNull(anyString())).thenReturn(editMono);
@@ -1459,6 +1460,7 @@ class FullFlowTest {
 
             when(client.getChannelById(Snowflake.of("96002")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(guildChannel));
             when(guildChannel.getMessageById(Snowflake.of("96003"))).thenReturn(Mono.just(message));
+            when(guildChannel.getMembers()).thenReturn(Flux.empty());
             when(guildChannel.getGuild()).thenReturn(Mono.just(guild));
             when(guild.getId()).thenReturn(Snowflake.of("96004"));
             when(client.getGuildById(Snowflake.of("96004"))).thenReturn(Mono.just(guild));
@@ -1666,6 +1668,7 @@ class FullFlowTest {
             MessageEditMono editMono = mock(MessageEditMono.class);
             when(client.getChannelById(Snowflake.of("97072")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(guildChannel));
             when(guildChannel.getMessageById(Snowflake.of("97073"))).thenReturn(Mono.just(message));
+            when(guildChannel.getMembers()).thenReturn(Flux.empty());
             when(guildChannel.getGuild()).thenReturn(Mono.empty());
             when(message.edit()).thenReturn(editMono);
             when(editMono.withContentOrNull(anyString())).thenReturn(editMono);
@@ -1826,6 +1829,7 @@ class FullFlowTest {
             MessageEditMono editMono = mock(MessageEditMono.class);
             when(client.getChannelById(Snowflake.of(channelId)).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(guildChannel));
             when(guildChannel.getMessageById(Snowflake.of(messageId))).thenReturn(Mono.just(message));
+            when(guildChannel.getMembers()).thenReturn(Flux.empty());
             when(guildChannel.getGuild()).thenReturn(Mono.empty());
             when(message.edit()).thenReturn(editMono);
             when(editMono.withContentOrNull(anyString())).thenReturn(editMono);

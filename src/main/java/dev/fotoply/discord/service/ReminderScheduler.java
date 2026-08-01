@@ -32,18 +32,28 @@ public class ReminderScheduler {
         ZonedDateTime nextHour = now.plusHours(1).withMinute(0).withSecond(0).withNano(0);
         long initialDelayMs = Duration.between(now, nextHour).toMillis();
 
-        scheduler.scheduleAtFixedRate(() -> reminderService.sendReminders(false, null)
-                        .doOnNext(count -> LOGGER.debug("Scheduled reminder sweep sent {} reminder batches", count))
-                        .onErrorResume(error -> {
-                            LOGGER.warn("Scheduled reminder sweep failed", error);
-                            return reactor.core.publisher.Mono.empty();
-                        })
-                        .subscribe(),
+        scheduler.scheduleAtFixedRate(this::runSweep,
                 initialDelayMs,
                 Duration.ofHours(1).toMillis(),
                 TimeUnit.MILLISECONDS);
 
         LOGGER.info("Reminder scheduler initialized for next UTC top-of-hour at {}", Instant.now().plusMillis(initialDelayMs));
+    }
+
+    /**
+     * scheduleAtFixedRate cancels the whole recurring task if a run throws, which would silently
+     * stop every future reminder until the bot restarts. Nothing is allowed to escape here.
+     */
+    void runSweep() {
+        try {
+            reminderService.sendReminders(false, null)
+                    .subscribe(
+                            count -> LOGGER.debug("Scheduled reminder sweep sent {} reminder batches", count),
+                            error -> LOGGER.warn("Scheduled reminder sweep failed", error)
+                    );
+        } catch (Throwable sweepError) {
+            LOGGER.error("Scheduled reminder sweep threw before completing; keeping the schedule alive", sweepError);
+        }
     }
 
     @PreDestroy

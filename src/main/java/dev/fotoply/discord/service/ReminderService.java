@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -27,6 +28,9 @@ import java.util.stream.Collectors;
 public class ReminderService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(ReminderService.class);
+
+    /** Guard rail for a single poll's reminder work, so one wedged channel cannot stall the sweep. */
+    private static final Duration PER_POLL_TIMEOUT = Duration.ofSeconds(60);
 
     private final GatewayDiscordClient client;
     private final PollStore pollStore;
@@ -90,16 +94,24 @@ public class ReminderService {
     }
 
     public Mono<Integer> sendReminders(boolean force, String channelFilterId) {
-        List<Poll> openPolls = pollStore.openPolls();
-        LOGGER.info("Reminder sweep start: force={}, channelFilterId={}, openPollCount={}", force, channelFilterId, openPolls.size());
-        return Flux.fromIterable(openPolls)
+        return Flux.defer(() -> {
+                    List<Poll> openPolls = pollStore.openPolls();
+                    LOGGER.info("Reminder sweep start: force={}, channelFilterId={}, openPollCount={}", force, channelFilterId, openPolls.size());
+                    return Flux.fromIterable(openPolls);
+                })
                 .filter(poll -> channelFilterId == null || channelFilterId.equals(poll.getChannelId()))
                 .doOnNext(poll -> LOGGER.info("Reminder sweep evaluating pollId={}, channelId={}, closed={}, roleScopeSize={}",
                         poll.getId(),
                         poll.getChannelId(),
                         poll.isClosed(),
                         poll.getRoleIds() == null ? 0 : poll.getRoleIds().size()))
+                // Polls are processed one at a time to stay friendly to rate limits, so a single poll
+                // that never completes would starve every channel behind it. Bound each one.
                 .concatMap(poll -> processPollReminder(poll, force)
+                        .timeout(perPollTimeout(), Mono.fromSupplier(() -> {
+                            LOGGER.warn("Reminder processing timed out after {} for poll {}, continuing sweep", perPollTimeout(), poll.getId());
+                            return 0;
+                        }))
                         .onErrorResume(error -> {
                             LOGGER.warn("Reminder processing failed for poll {}", poll.getId(), error);
                             return Mono.just(0);
@@ -107,6 +119,10 @@ public class ReminderService {
                 .reduce(0, Integer::sum)
                 .defaultIfEmpty(0)
                 .doOnNext(total -> LOGGER.info("Reminder sweep end: force={}, channelFilterId={}, pollBatchesReminded={}", force, channelFilterId, total));
+    }
+
+    protected Duration perPollTimeout() {
+        return PER_POLL_TIMEOUT;
     }
 
     public Mono<PollResponseStatus> responseStatusForPoll(Poll poll) {
@@ -169,8 +185,12 @@ public class ReminderService {
     }
 
     protected Mono<Integer> processPollReminder(Poll poll, boolean force) {
+        return reminderConfig(poll.getChannelId())
+                .flatMap(config -> processPollReminder(poll, force, config));
+    }
+
+    private Mono<Integer> processPollReminder(Poll poll, boolean force, ReminderConfig config) {
         String channelId = poll.getChannelId();
-        ReminderConfig config = reminderConfig(channelId);
         Instant now = Instant.now();
         boolean due = shouldSendReminder(force, config.enabled(), config.intervalHours(), config.startTime(), config.lastSentEpochMs(), config.lastSlot(), now);
         LOGGER.info("Reminder due check: pollId={}, channelId={}, force={}, enabled={}, intervalHours={}, startTime={}, lastSentEpochMs={}, lastSlot={}, due={}",
@@ -311,17 +331,22 @@ public class ReminderService {
         return chunks;
     }
 
-    protected ReminderConfig reminderConfig(String channelId) {
-        String guildId = client.getChannelById(Snowflake.of(channelId))
+    protected Mono<ReminderConfig> reminderConfig(String channelId) {
+        return guildIdForChannel(channelId).map(guildId -> readReminderConfig(guildId, channelId));
+    }
+
+    protected Mono<String> guildIdForChannel(String channelId) {
+        return client.getChannelById(Snowflake.of(channelId))
                 .ofType(GuildMessageChannel.class)
                 .flatMap(channel -> channel.getGuild().map(guild -> guild.getId().asString()))
                 .onErrorResume(resolveError -> {
                     LOGGER.warn("Failed to resolve guild id for reminder channel {}", channelId, resolveError);
                     return Mono.empty();
                 })
-                .blockOptional()
-                .orElse("");
+                .defaultIfEmpty("");
+    }
 
+    private ReminderConfig readReminderConfig(String guildId, String channelId) {
         boolean enabled = pollStore.getChannelConfig(guildId, channelId, ChannelConfigKeys.REMINDERS_ENABLED)
                 .map(Boolean::parseBoolean)
                 .orElse(true);

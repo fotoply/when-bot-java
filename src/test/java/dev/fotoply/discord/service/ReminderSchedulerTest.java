@@ -9,6 +9,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -58,6 +59,17 @@ class ReminderSchedulerTest {
 
         verify(reminderService).sendReminders(false, null);
         verify(fakeScheduler).scheduleAtFixedRate(any(Runnable.class), anyLong(), eq(3_600_000L), eq(TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    void runSweep_whenSendRemindersThrowsSynchronously_doesNotEscapeAndCancelTheSchedule() {
+        ReminderService reminderService = mock(ReminderService.class);
+        when(reminderService.sendReminders(false, null)).thenThrow(new IllegalStateException("store unavailable"));
+
+        ReminderScheduler scheduler = new ReminderScheduler(reminderService);
+
+        assertThatCode(scheduler::runSweep).doesNotThrowAnyException();
+        verify(reminderService).sendReminders(false, null);
     }
 
     @Test

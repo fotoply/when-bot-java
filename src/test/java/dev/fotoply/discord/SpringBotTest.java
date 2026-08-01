@@ -69,8 +69,10 @@ class SpringBotTest {
         GatewayDiscordClient expected = mock(GatewayDiscordClient.class);
 
         when(builder.setJacksonResources(any())).thenReturn(builder);
+        when(builder.setReactorResources(any())).thenReturn(builder);
         when(builder.build()).thenReturn(discordClient);
         when(discordClient.gateway()).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.setGatewayReactorResources(any())).thenReturn(gatewayBootstrap);
         when(gatewayBootstrap.setEnabledIntents(any())).thenReturn(gatewayBootstrap);
         when(gatewayBootstrap.setInitialPresence(any())).thenReturn(gatewayBootstrap);
         when(gatewayBootstrap.setEntityRetrievalStrategy(any())).thenReturn(gatewayBootstrap);
@@ -88,8 +90,10 @@ class SpringBotTest {
 
             assertThat(actual).isSameAs(expected);
             verify(builder).setJacksonResources(any());
+            verify(builder).setReactorResources(any());
             verify(builder).build();
             verify(discordClient).gateway();
+            verify(gatewayBootstrap).setGatewayReactorResources(any());
             verify(gatewayBootstrap).setEnabledIntents(any());
             verify(gatewayBootstrap).setInitialPresence(any());
             verify(gatewayBootstrap).login();

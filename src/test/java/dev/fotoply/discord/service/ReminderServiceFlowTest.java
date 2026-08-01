@@ -21,6 +21,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Operators;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -33,6 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +66,44 @@ class ReminderServiceFlowTest {
         };
 
         assertThat(service.sendReminders(false, null).block()).isZero();
+    }
+
+    @Test
+    void sendReminders_whenOnePollNeverCompletes_timesOutAndStillProcessesRemainingChannels() {
+        Poll stuck = new Poll("poll-stuck", "3001", "creator", List.of("2026-04-19"), null, 0L);
+        Poll healthy = new Poll("poll-healthy", "3002", "creator", List.of("2026-04-19"), null, 0L);
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        when(pollStore.openPolls()).thenReturn(List.of(stuck, healthy));
+
+        ReminderService service = new ReminderService(client, pollStore) {
+            @Override
+            protected Duration perPollTimeout() {
+                return Duration.ofMillis(50);
+            }
+
+            @Override
+            protected Mono<Integer> processPollReminder(Poll poll, boolean force) {
+                return "poll-stuck".equals(poll.getId()) ? Mono.never() : Mono.just(1);
+            }
+        };
+
+        assertThat(service.sendReminders(false, null).block()).isEqualTo(1);
+    }
+
+    @Test
+    void sendReminders_whenSubscribedTwice_rereadsOpenPolls() {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        when(pollStore.openPolls()).thenReturn(List.of());
+
+        ReminderService service = new ReminderService(client, pollStore);
+        Mono<Integer> sweep = service.sendReminders(false, null);
+
+        verify(pollStore, never()).openPolls();
+        assertThat(sweep.block()).isZero();
+        assertThat(sweep.block()).isZero();
+        verify(pollStore, times(2)).openPolls();
     }
 
     @Test
@@ -374,8 +414,9 @@ class ReminderServiceFlowTest {
         when(pollStore.getChannelConfig("guild-10", "1010", ChannelConfigKeys.REMINDERS_LAST_SLOT)).thenReturn(Optional.of("slot-1"));
 
         ReminderService service = new ReminderService(client, pollStore);
-        ReminderService.ReminderConfig config = service.reminderConfig("1010");
+        ReminderService.ReminderConfig config = service.reminderConfig("1010").block();
 
+        assertThat(config).isNotNull();
         assertThat(config.enabled()).isTrue();
         assertThat(config.intervalHours()).isEqualTo(24);
         assertThat(config.startTime()).isNull();
@@ -565,8 +606,8 @@ class ReminderServiceFlowTest {
             }
 
             @Override
-            protected ReminderConfig reminderConfig(String channelId) {
-                return new ReminderConfig("guild-16", true, 24, null, null, null);
+            protected Mono<ReminderConfig> reminderConfig(String channelId) {
+                return Mono.just(new ReminderConfig("guild-16", true, 24, null, null, null));
             }
         };
 
@@ -703,8 +744,9 @@ class ReminderServiceFlowTest {
         when(pollStore.getChannelConfig("", "1401", ChannelConfigKeys.REMINDERS_LAST_SLOT)).thenReturn(Optional.empty());
 
         ReminderService service = new ReminderService(client, pollStore);
-        ReminderService.ReminderConfig config = service.reminderConfig("1401");
+        ReminderService.ReminderConfig config = service.reminderConfig("1401").block();
 
+        assertThat(config).isNotNull();
         assertThat(config.guildId()).isEqualTo("");
         assertThat(config.enabled()).isTrue();
         assertThat(config.intervalHours()).isEqualTo(24);
@@ -795,8 +837,8 @@ class ReminderServiceFlowTest {
         }
 
         @Override
-        protected ReminderConfig reminderConfig(String channelId) {
-            return config;
+        protected Mono<ReminderConfig> reminderConfig(String channelId) {
+            return Mono.just(config);
         }
 
         @Override
