@@ -97,6 +97,22 @@ class PollUpdateBatchServiceTest {
         }
     }
 
+    /** Reminders are optional wiring; without them a refresh still renders, just with no footer. */
+    @Test
+    void flushNow_whenReminderServiceAbsent_refreshesWithoutANonResponderFooter() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        Poll poll = new Poll("poll-no-reminders", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        when(pollService.findPoll("poll-no-reminders")).thenReturn(Optional.of(poll));
+
+        service = withBatchDelay(25L, () -> new PollUpdateBatchService(pollService, attachmentService, null, client));
+        service.flushNow("poll-no-reminders").block();
+
+        verify(pollService, times(1)).recordPollActivity("poll-no-reminders");
+    }
+
     @Test
     void flushNow_whenPollExists_triggersReadyActivity() {
         PollService pollService = mock(PollService.class);

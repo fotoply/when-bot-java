@@ -21,14 +21,14 @@ public final class ConfigValues {
             }
             if (raw.matches("\\d+[smhd]")) {
                 long value = Long.parseLong(raw.substring(0, raw.length() - 1));
-                char unit = raw.charAt(raw.length() - 1);
-                return switch (unit) {
-                    case 's' -> value * 1_000L;
-                    case 'm' -> value * 60_000L;
-                    case 'h' -> value * 3_600_000L;
-                    case 'd' -> value * 86_400_000L;
-                    default -> null;
+                // The regex admits no other unit, so 'd' carries the default arm.
+                long unitMillis = switch (raw.charAt(raw.length() - 1)) {
+                    case 's' -> 1_000L;
+                    case 'm' -> 60_000L;
+                    case 'h' -> 3_600_000L;
+                    default -> 86_400_000L;
                 };
+                return value * unitMillis;
             }
         } catch (NumberFormatException _) {
             return null;

@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Test;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -97,6 +99,23 @@ class ConfigServiceTest {
 
         assertThat(error).isEqualTo("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
         verify(pollStore, never()).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_START_TIME, "08:30");
+    }
+
+    /** Discord omits the option entirely rather than sending an empty string, so null reaches here. */
+    @Test
+    void setReminders_whenStartTimeRequestedButOptionAbsent_returnsValidationError() {
+        String error = configService.setReminders(GUILD_ID, CHANNEL_ID, null, null, null, true);
+
+        assertThat(error).isEqualTo("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
+        verify(pollStore, never()).clearChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_START_TIME);
+    }
+
+    @Test
+    void setReady_whenDelayRequestedButOptionAbsent_returnsValidationError() {
+        String error = configService.setReady(GUILD_ID, CHANNEL_ID, null, null, true);
+
+        assertThat(error).isEqualTo("Invalid delay. Use number (minutes) or units like 30s, 5m, 1h, 1d.");
+        verify(pollStore, never()).setChannelConfig(eq(GUILD_ID), eq(CHANNEL_ID), eq(ChannelConfigKeys.READY_DELAY_MS), anyString());
     }
 
     @Test

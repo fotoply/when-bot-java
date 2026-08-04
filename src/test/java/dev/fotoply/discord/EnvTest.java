@@ -38,6 +38,16 @@ class EnvTest {
     }
 
     @Test
+    void envResolve_resolve_whenEverySourceIsBlankOrMissing_resolvesToNull() {
+        Properties blankProperties = new Properties();
+        blankProperties.setProperty("GUILD_ID", " ");
+
+        assertThat(Env.resolve("GUILD_ID", Map.of("GUILD_ID", " "), blankProperties, Map.of("GUILD_ID", "  ")))
+                .isNull();
+        assertThat(Env.resolve("GUILD_ID", Map.of(), new Properties(), Map.of())).isNull();
+    }
+
+    @Test
     void envResolve_resolve_whenDotEnvContainsGuildId_returnsDotEnvValue() {
         assertThat(Env.resolve("GUILD_ID", Map.of(), new Properties(), Map.of("GUILD_ID", "123456789")))
                 .isEqualTo("123456789");

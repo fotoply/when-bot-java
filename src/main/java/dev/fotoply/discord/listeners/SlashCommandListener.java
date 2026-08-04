@@ -73,7 +73,7 @@ public class SlashCommandListener {
         }
     }
 
-    private Mono<Void> logAndSwallow(Throwable error) {
+    Mono<Void> logAndSwallow(Throwable error) {
         LOGGER.error("Interaction handler error", error);
         return Mono.empty();
     }

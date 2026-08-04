@@ -794,6 +794,117 @@ class PollStoreTest {
         }
     }
 
+    // ---------------------------------------------------------------- failure tolerance
+
+    @Test
+    void pollLoad_readMethods_whenConnectionClosed_returnEmptyResultsInsteadOfThrowing() throws Exception {
+        Path db = tempDir.resolve("closed-reads.db");
+        PollStore store = new PollStore(new ObjectMapper(), db);
+        String pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+        store.setMessageAndChannel(pollId, "channel", "message-1");
+        store.close();
+
+        assertThat(store.findById(pollId)).isEmpty();
+        assertThat(store.findByMessageId("message-1")).isEmpty();
+        assertThat(store.openPolls()).isEmpty();
+        assertThat(store.allPolls()).isEmpty();
+    }
+
+    @Test
+    void pollLoad_openPolls_whenRelatedTablesMissing_stillReturnsThePollsWithoutDatesOrVotes() throws Exception {
+        Path db = tempDir.resolve("missing-child-tables.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+            store.toggleVote(pollId, "2026-04-19", "u1");
+
+            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+                 Statement stmt = conn.createStatement()) {
+                stmt.execute("DROP TABLE poll_votes");
+                stmt.execute("DROP TABLE poll_dates");
+            }
+
+            Poll loaded = byId(store.openPolls(), pollId);
+
+            assertThat(loaded.getDates()).containsExactly(Poll.NONE);
+            assertThat(loaded.getSelections().get(Poll.NONE)).isEmpty();
+        }
+    }
+
+    // ---------------------------------------------------------------- roles column
+
+    @Test
+    void pollLoad_openPolls_whenRolesColumnBlankOrEmptyOrCorrupt_treatsPollAsUnscoped() throws Exception {
+        Path db = tempDir.resolve("roles-parsing.db");
+        String blankId;
+        String emptyId;
+        String corruptId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            blankId = store.createPoll("channel", "creator", List.of("2026-04-19"), Set.of("r1")).getId();
+            emptyId = store.createPoll("channel", "creator", List.of("2026-04-19"), Set.of("r1")).getId();
+            corruptId = store.createPoll("channel", "creator", List.of("2026-04-19"), Set.of("r1")).getId();
+        }
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("UPDATE polls SET roles = '   ' WHERE id = '" + blankId + "'");
+            stmt.execute("UPDATE polls SET roles = '[]' WHERE id = '" + emptyId + "'");
+            stmt.execute("UPDATE polls SET roles = 'not json' WHERE id = '" + corruptId + "'");
+        }
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            List<Poll> polls = store.openPolls();
+
+            assertThat(byId(polls, blankId).getRoleIds()).isEmpty();
+            assertThat(byId(polls, emptyId).getRoleIds()).isEmpty();
+            assertThat(byId(polls, corruptId).getRoleIds()).isEmpty();
+        }
+    }
+
+    @Test
+    void voting_toggle_whenPollClosed_isRejected() throws Exception {
+        Path db = tempDir.resolve("closed-poll-voting.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            assertThat(store.closePoll(poll.getId())).isTrue();
+
+            assertThat(store.toggleVote(poll.getId(), "2026-04-19", "u1")).isFalse();
+            assertThat(store.toggleAll(poll.getId(), "u1")).isFalse();
+        }
+    }
+
+    /**
+     * Nested calls must not commit or roll back at the inner level; only the outermost call owns the
+     * transaction boundary it opened.
+     */
+    @Test
+    void transaction_inTransaction_whenNested_leavesTheBoundaryToTheOutermostCall() throws Exception {
+        Path db = tempDir.resolve("nested-transaction.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+
+            store.inTransaction(() -> store.inTransaction(() -> store.setReadyNotifiedAt(pollId, 4242L)));
+            assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedAt()).isEqualTo(4242L);
+
+            try {
+                store.inTransaction(() -> {
+                    store.inTransaction(() -> store.setReadyNotifiedAt(pollId, 9999L));
+                    throw new IllegalStateException("outer boom");
+                });
+                throw new AssertionError("inTransaction should propagate the failure");
+            } catch (IllegalStateException expected) {
+                assertThat(expected).hasMessage("outer boom");
+            }
+
+            assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedAt()).isEqualTo(4242L);
+        }
+    }
+
     private static Poll byId(List<Poll> polls, String pollId) {
         return polls.stream()
                 .filter(poll -> poll.getId().equals(pollId))

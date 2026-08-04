@@ -406,6 +406,15 @@ class SlashCommandListenerTest {
         verify(event.reply().withEphemeral(true)).withContent("Poll not found.");
     }
 
+    /**
+     * Every gateway subscription funnels its failures here. Swallowing rather than propagating is what
+     * keeps one bad interaction from tearing down the whole event stream for the rest of the process.
+     */
+    @Test
+    void logAndSwallow_whenAHandlerFails_completesEmptyInsteadOfPropagating() {
+        assertThat(listener.logAndSwallow(new RuntimeException("handler blew up")).block()).isNull();
+    }
+
     private SlashCommandListener newListener(SessionStore store) {
         return SlashCommandListenerTestFactory.create(
                 pollStore,

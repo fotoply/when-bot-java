@@ -33,6 +33,24 @@ class RemindCommandHandlerTest {
         handler = new RemindCommandHandler(reminderService, permissionService);
     }
 
+    /** A failed permission lookup must not abort the command; it degrades to "no permissions". */
+    @Test
+    void handle_whenPermissionLookupFails_fallsBackToNoPermissionsAndRepliesWithAdminOnlyError() {
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        Member member = mock(Member.class);
+        when(member.getBasePermissions()).thenReturn(Mono.error(new RuntimeException("gateway down")));
+        when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("1")));
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("2"));
+        when(event.getInteraction().getUser().getId()).thenReturn(Snowflake.of("3"));
+        when(event.getOptions()).thenReturn(List.of());
+        when(permissionService.isAdmin(PermissionSet.none())).thenReturn(false);
+
+        handler.handle(event).subscribe();
+
+        verify(event.reply().withEphemeral(true)).withContent("Admin only command.");
+    }
+
     @Test
     void handle_whenNonAdmin_repliesWithAdminOnlyError() {
         PermissionSet perms = PermissionSet.none();

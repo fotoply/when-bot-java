@@ -1,7 +1,9 @@
 package dev.fotoply.discord.util;
 
+import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.store.Poll;
 import discord4j.core.object.component.ActionRow;
+import discord4j.core.object.component.Button;
 import discord4j.core.spec.MessageCreateFields;
 import org.junit.jupiter.api.Test;
 
@@ -84,6 +86,66 @@ class PollRenderTest {
 
         assertThat(file).isPresent();
         assertThat(file.orElseThrow().name()).isEqualTo(PollRender.GRID_IMAGE_FILENAME);
+    }
+
+    @Test
+    void textRender_buildContent_whenNotYetVotedIsNull_omitsTheFooterEntirely() {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+
+        String content = PollRender.buildContent(poll, null);
+
+        assertThat(content).doesNotContain("Not yet voted");
+        assertThat(content).contains("Votes: ");
+    }
+
+    @Test
+    void textRender_truncate_whenValueFitsOrBudgetIsGone_returnsWithoutEllipsis() {
+        assertThat(PollRender.truncate("abcdef", 0)).isEmpty();
+        assertThat(PollRender.truncate("abcdef", -1)).isEmpty();
+        assertThat(PollRender.truncate("abcdef", 6)).isEqualTo("abcdef");
+        assertThat(PollRender.truncate("abcdef", 10)).isEqualTo("abcdef");
+    }
+
+    /** Below four characters there is no room for "..." itself, so the ellipsis is dropped. */
+    @Test
+    void textRender_truncate_whenBudgetTooSmallForTheEllipsis_cutsWithoutIt() {
+        assertThat(PollRender.truncate("abcdefgh", 3)).isEqualTo("abc");
+        assertThat(PollRender.truncate("abcdefgh", 2)).isEqualTo("ab");
+        assertThat(PollRender.truncate("abcdefgh", 4)).isEqualTo("a...");
+    }
+
+    @Test
+    void textRender_truncate_whenCutLandsInsideAMention_dropsThatMentionWhole() {
+        String value = "Votes: <@111111> <@222222>";
+
+        assertThat(PollRender.truncate(value, 20)).isEqualTo("Votes: <@111111>...");
+        assertThat(PollRender.truncate(value, 12)).isEqualTo("Votes:...");
+    }
+
+    @Test
+    void textRender_cutBeforeSplitToken_whenNoMentionOpensBeforeTheCut_keepsTheCutWhereItIs() {
+        assertThat(PollRender.cutBeforeSplitToken("Votes: <@111>", 5)).isEqualTo(5);
+        assertThat(PollRender.cutBeforeSplitToken("plain text with no tokens", 10)).isEqualTo(10);
+    }
+
+    @Test
+    void textRender_cutBeforeSplitToken_whenTokenClosesBeforeTheCut_keepsTheCutWhereItIs() {
+        assertThat(PollRender.cutBeforeSplitToken("<@111> tail", 10)).isEqualTo(10);
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenStreamReadWithZeroLength_readsNothingAndStaysPut() throws Exception {
+        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
+
+        try (InputStream stream = file.inputStream()) {
+            int available = stream.available();
+
+            assertThat(stream.read(new byte[4], 0, 0)).isZero();
+            assertThat(stream.available()).isEqualTo(available);
+        }
     }
 
     @Test
@@ -304,6 +366,55 @@ class PollRenderTest {
         assertThat(rows.getFirst().getChildren().getFirst().getData().label().toString())
                 .contains("Sun 19/04")
                 .doesNotContain("2026");
+    }
+
+    /**
+     * Exhaustive sweep of every poll size: no row may exceed Discord's five components, and all three
+     * control buttons must survive exactly once whether they merge into the last date row or take a
+     * row of their own.
+     */
+    @Test
+    void components_buildComponents_atEveryPollSize_keepsRowsWithinFiveAndKeepsAllControls() {
+        for (int dateCount = 0; dateCount <= 30; dateCount++) {
+            List<String> dates = IntStream.range(0, dateCount)
+                    .mapToObj(i -> java.time.LocalDate.of(2026, 4, 1).plusDays(i).toString())
+                    .toList();
+            Poll poll = new Poll("poll-" + dateCount, "channel1", "user1", dates, null, 0L);
+
+            List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
+            List<String> customIds = rows.stream()
+                    .flatMap(row -> row.getChildren().stream())
+                    .map(child -> ((Button) child).getCustomId())
+                    .toList();
+
+            assertThat(rows)
+                    .as("poll with %d dates", dateCount)
+                    .allSatisfy(row -> assertThat(row.getChildren()).hasSizeLessThanOrEqualTo(5));
+            assertThat(customIds).as("poll with %d dates", dateCount).containsOnlyOnce(
+                    InteractionIds.TOGGLE_ALL_PREFIX + poll.getId(),
+                    InteractionIds.VIEW_PREFIX + poll.getId(),
+                    InteractionIds.CLOSE_PREFIX + poll.getId());
+            // One toggle button per real date, plus the synthetic "none of these dates" entry.
+            assertThat(customIds.stream().filter(id -> id.startsWith(InteractionIds.TOGGLE_PREFIX)).toList())
+                    .as("poll with %d dates", dateCount)
+                    .hasSize(dateCount + 1);
+        }
+    }
+
+    @Test
+    void components_buildComponents_whenLastDateRowIsFull_givesControlsTheirOwnRow() {
+        // 8 dates + "none" = 9 buttons: rows of 5 and 4, so the controls cannot merge into the last row.
+        List<String> dates = IntStream.range(0, 8)
+                .mapToObj(i -> java.time.LocalDate.of(2026, 4, 1).plusDays(i).toString())
+                .toList();
+        Poll poll = new Poll("poll-9-buttons", "channel1", "user1", dates, null, 0L);
+
+        List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
+
+        assertThat(rows).hasSize(3);
+        assertThat(rows.get(0).getChildren()).hasSize(5);
+        assertThat(rows.get(1).getChildren()).hasSize(4);
+        assertThat(rows.get(2).getChildren()).hasSize(3);
     }
 
     @Test

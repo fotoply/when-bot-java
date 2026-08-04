@@ -522,7 +522,8 @@ public class PollStore implements AutoCloseable {
             totalStmt.setString(1, pollId);
             totalStmt.setString(2, Poll.NONE);
             ResultSet rs = totalStmt.executeQuery();
-            totalRealDates = rs.next() ? rs.getLong(1) : 0L;
+            rs.next(); // COUNT(*) always yields exactly one row.
+            totalRealDates = rs.getLong(1);
         }
 
         long selectedRealDates;
@@ -531,7 +532,8 @@ public class PollStore implements AutoCloseable {
             selectedStmt.setString(2, userId);
             selectedStmt.setString(3, Poll.NONE);
             ResultSet rs = selectedStmt.executeQuery();
-            selectedRealDates = rs.next() ? rs.getLong(1) : 0L;
+            rs.next(); // COUNT(DISTINCT ...) always yields exactly one row.
+            selectedRealDates = rs.getLong(1);
         }
 
         return selectedRealDates == totalRealDates;

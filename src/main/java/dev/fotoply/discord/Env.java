@@ -20,7 +20,8 @@ public final class Env {
 
     public static String require(String key) {
         String value = lookup(key);
-        if (value == null || value.isBlank()) {
+        // lookup() already discards blank values from every source, so null is the only "unset".
+        if (value == null) {
             throw new IllegalStateException("""
                     Missing required configuration: %s
                     Checked sources in order: process environment, JVM system properties, and .env file at %s
@@ -35,7 +36,7 @@ public final class Env {
 
     public static String getOrDefault(String key, String fallback) {
         String value = lookup(key);
-        return (value == null || value.isBlank()) ? fallback : value;
+        return value == null ? fallback : value;
     }
 
     private static String lookup(String key) {
@@ -61,20 +62,11 @@ public final class Env {
         return null;
     }
 
-    private static Map<String, String> loadDotEnv() {
-        Map<String, String> local = dotEnvCache;
-        if (local != null) {
-            return local;
-        }
-
-        synchronized (Env.class) {
-            if (dotEnvCache != null) {
-                return dotEnvCache;
-            }
-
+    private static synchronized Map<String, String> loadDotEnv() {
+        if (dotEnvCache == null) {
             dotEnvCache = readDotEnv(dotEnvPath);
-            return dotEnvCache;
         }
+        return dotEnvCache;
     }
 
     private static Map<String, String> readDotEnv(Path path) {

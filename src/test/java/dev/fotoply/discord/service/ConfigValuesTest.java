@@ -51,6 +51,7 @@ class ConfigValuesTest {
         assertNull(ConfigValues.normalizeStartTime("08:59"));
         assertNull(ConfigValues.normalizeStartTime("24:00"));
         assertNull(ConfigValues.normalizeStartTime("invalid"));
+        assertNull(ConfigValues.normalizeStartTime(null));
         assertNull(ConfigValues.normalizeStartTime(""));
         assertNull(ConfigValues.normalizeStartTime("   "));
     }

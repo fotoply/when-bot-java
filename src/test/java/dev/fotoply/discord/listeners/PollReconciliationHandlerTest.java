@@ -95,6 +95,41 @@ class PollReconciliationHandlerTest {
         verify(pollService).closePollIfOpen("poll-stale-close-fails");
     }
 
+    @Test
+    void reconcileOpenPolls_whenUnknownChannelError_autoClosesStalePoll() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-stale-channel", "5555");
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+        when(pollService.closePollIfOpen("poll-stale-channel")).thenReturn(true);
+
+        ReadyEvent event = mock(ReadyEvent.class, RETURNS_DEEP_STUBS);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        when(event.getClient()).thenReturn(client);
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.error(new RuntimeException("Unknown Channel")));
+
+        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+
+        verify(pollService).closePollIfOpen("poll-stale-channel");
+    }
+
+    @Test
+    void reconcileOpenPolls_whenFetchErrorHasNoMessage_treatsItAsTransientAndKeepsThePoll() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-null-message-error", "5555");
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+
+        ReadyEvent event = mock(ReadyEvent.class, RETURNS_DEEP_STUBS);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        when(event.getClient()).thenReturn(client);
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.error(new RuntimeException()));
+
+        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+
+        verify(pollService, never()).closePollIfOpen("poll-null-message-error");
+    }
+
     private static Poll poll(String pollId, String messageId) {
         Poll poll = new Poll(pollId, "1001", "creator", List.of("2026-04-19"), null, 0L);
         poll.setMessageId(messageId);

@@ -175,7 +175,7 @@ public final class PollRender {
      * {@code <@123>} or {@code <#123>} as a name only while the whole token is intact, so a cut that
      * lands inside one leaves visible garbage behind; the cut is moved back to drop that mention whole.
      */
-    private static String truncate(String value, int maxLength) {
+    static String truncate(String value, int maxLength) {
         if (maxLength <= 0) {
             return "";
         }
@@ -189,7 +189,7 @@ public final class PollRender {
     }
 
     /** Moves {@code cut} back before any {@code <...>} token it would land inside. */
-    private static int cutBeforeSplitToken(String value, int cut) {
+    static int cutBeforeSplitToken(String value, int cut) {
         int openedAt = value.lastIndexOf('<', cut - 1);
         if (openedAt < 0) {
             return cut;
@@ -216,12 +216,8 @@ public final class PollRender {
         }
 
         try {
-            byte[] png = GridImageRenderer.render(poll, profiles);
-            if (png.length == 0) {
-                LOGGER.warn("Grid renderer returned empty PNG bytes for poll {}", poll.getId());
-                return Optional.empty();
-            }
-            return Optional.of(new ReusableGridFile(png));
+            // render() either returns encoded bytes or throws; it never returns an empty array.
+            return Optional.of(new ReusableGridFile(GridImageRenderer.render(poll, profiles)));
         } catch (RuntimeException error) {
             LOGGER.warn("Failed to build grid image for poll {}", poll.getId(), error);
             return Optional.empty();
@@ -320,16 +316,13 @@ public final class PollRender {
                 Button.danger(InteractionIds.CLOSE_PREFIX + poll.getId(), "Close poll")
         );
 
-        if (!rows.isEmpty() && rows.getLast().getChildren().size() <= 2) {
+        // There is always at least the "none of these dates" button, so rows is never empty. A last row
+        // of two or fewer buttons leaves room for all three controls without spilling past five.
+        if (rows.getLast().getChildren().size() <= 2) {
             List<Button> merged = new ArrayList<>();
             rows.getLast().getChildren().stream().map(Button.class::cast).forEach(merged::add);
-            int canTake = Math.min(5 - merged.size(), controls.size());
-            merged.addAll(controls.subList(0, canTake));
+            merged.addAll(controls);
             rows.set(rows.size() - 1, ActionRow.of(merged));
-
-            if (canTake < controls.size()) {
-                rows.add(ActionRow.of(controls.subList(canTake, controls.size())));
-            }
         } else {
             rows.add(ActionRow.of(controls));
         }
