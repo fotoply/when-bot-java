@@ -208,6 +208,75 @@ class GlobalCommandRegistrarTest {
         verify(appService, never()).deleteGuildApplicationCommand(eq(123L), eq(guildSnowflake), ArgumentMatchers.anyLong());
     }
 
+    @Test
+    void registerCommands_refresh_whenGlobalBulkOverwriteFails_surfacesTheFailure() {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        when(appService.getGlobalApplicationCommands(eq(123L))).thenReturn(Flux.empty());
+        when(appService.bulkOverwriteGlobalApplicationCommand(eq(123L), anyList()))
+                .thenReturn(Flux.error(new IllegalStateException("discord rejected the payload")));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, "");
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, registrar::refreshCommands);
+        assertEquals("discord rejected the payload", failure.getMessage());
+    }
+
+    @Test
+    void registerCommands_refresh_whenGuildBulkOverwriteFails_surfacesTheFailure() {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        long guildSnowflake = 517400705095434242L;
+        when(appService.getGuildApplicationCommands(eq(123L), eq(guildSnowflake))).thenReturn(Flux.empty());
+        when(appService.bulkOverwriteGuildApplicationCommand(eq(123L), eq(guildSnowflake), anyList()))
+                .thenReturn(Flux.error(new IllegalStateException("guild registration refused")));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, Long.toString(guildSnowflake));
+
+        IllegalStateException failure = assertThrows(IllegalStateException.class, registrar::refreshCommands);
+        assertEquals("guild registration refused", failure.getMessage());
+    }
+
+    /**
+     * The production {@code resolveGuildId} is the seam every other test replaces, so it needs
+     * covering on its own: unset means "register globally", set means "register to that guild".
+     */
+    @Test
+    void resolveGuildId_whenGuildIdUnset_defaultsToBlank() {
+        String previous = System.getProperty("GUILD_ID");
+        System.clearProperty("GUILD_ID");
+        try {
+            GlobalCommandRegistrar registrar = new GlobalCommandRegistrar(mock(RestClient.class));
+
+            assertEquals("", registrar.resolveGuildId());
+        } finally {
+            if (previous != null) {
+                System.setProperty("GUILD_ID", previous);
+            }
+        }
+    }
+
+    @Test
+    void resolveGuildId_whenGuildIdConfigured_returnsIt() {
+        String previous = System.getProperty("GUILD_ID");
+        System.setProperty("GUILD_ID", "517400705095434242");
+        try {
+            GlobalCommandRegistrar registrar = new GlobalCommandRegistrar(mock(RestClient.class));
+
+            assertEquals("517400705095434242", registrar.resolveGuildId());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("GUILD_ID");
+            } else {
+                System.setProperty("GUILD_ID", previous);
+            }
+        }
+    }
+
     private static ApplicationCommandData fakeCommand(String id, String name) {
         return ApplicationCommandData.builder()
                 .id(id)

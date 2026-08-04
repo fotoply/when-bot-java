@@ -19,6 +19,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Behaviour of {@link PollStore}; schema/migration concerns live in PollStoreMigrationTest. */
 class PollStoreTest {
@@ -791,6 +792,31 @@ class PollStoreTest {
             Poll poll = reloaded.findById(pollId).orElseThrow();
             assertThat(poll.getReadyNotifiedAt()).isEqualTo(4242L);
             assertThat(poll.getMessageId()).isEqualTo("message-1");
+        }
+    }
+
+    /**
+     * SQLite has no nested transactions, so an inner {@code inTransaction} must leave commit and
+     * rollback to whichever call actually opened the transaction - otherwise a failing inner block
+     * would roll back writes the outer block still intends to keep.
+     */
+    @Test
+    void transaction_inTransaction_whenNestedOperationThrows_defersRollbackToTheOuterTransaction() throws Exception {
+        Path db = tempDir.resolve("nested-rollback.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            String pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+
+            store.inTransaction(() -> {
+                store.setReadyNotifiedAt(pollId, 4242L);
+
+                assertThatThrownBy(() -> store.inTransaction(() -> {
+                    throw new IllegalStateException("inner boom");
+                })).isInstanceOf(IllegalStateException.class).hasMessage("inner boom");
+            });
+
+            // The inner failure was swallowed by the test, so the outer transaction committed.
+            assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedAt()).isEqualTo(4242L);
         }
     }
 

@@ -3,14 +3,24 @@ package dev.fotoply.discord.store;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.spy;
 
 /** Schema creation and legacy-database upgrades, separated from ordinary store behaviour. */
 class PollStoreMigrationTest {
@@ -65,6 +75,61 @@ class PollStoreMigrationTest {
 
         try (PollStore ignored = new PollStore(new ObjectMapper(), db)) {
             assertThat(columnExists(db, "polls", "view_mode")).isTrue();
+        }
+    }
+
+    /**
+     * Migration runs against databases this build has never seen, so neither probing for a column
+     * nor adding one may be allowed to abort startup. Failing the {@code PRAGMA table_info} probe is
+     * the worse case: the store then believes the column is missing and issues an {@code ALTER TABLE}
+     * that the database rejects as a duplicate.
+     */
+    @Test
+    void dbMigration_constructor_whenColumnProbeAndAlterBothFail_stillOpensTheStore() throws Exception {
+        Path db = tempDir.resolve("migration-failure.db");
+        AtomicInteger statementsCreated = new AtomicInteger();
+
+        try (Connection real = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath())) {
+            Connection flaky = spy(real);
+            // Statements 1 and 2 build the schema; the third is the first column probe, and the
+            // duplicate-column ALTER it provokes fails on its own.
+            doAnswer(invocation -> {
+                if (statementsCreated.incrementAndGet() == 3) {
+                    throw new SQLException("connection went away mid-probe");
+                }
+                return invocation.callRealMethod();
+            }).when(flaky).createStatement();
+
+            try (MockedStatic<DriverManager> drivers = Mockito.mockStatic(DriverManager.class)) {
+                drivers.when(() -> DriverManager.getConnection(anyString())).thenReturn(flaky);
+
+                try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+                    Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+
+                    assertThat(store.findById(poll.getId())).isPresent();
+                }
+            }
+        }
+
+        assertThat(columnExists(db, "polls", "view_mode")).isTrue();
+    }
+
+    /** Shutdown runs from a {@code @PreDestroy}, where throwing would just noise up the logs. */
+    @Test
+    void dbShutdown_close_whenTheConnectionRefusesToClose_doesNotThrow() throws Exception {
+        Path db = tempDir.resolve("close-failure.db");
+
+        try (Connection real = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath())) {
+            Connection flaky = spy(real);
+            doThrow(new SQLException("close refused")).when(flaky).close();
+
+            try (MockedStatic<DriverManager> drivers = Mockito.mockStatic(DriverManager.class)) {
+                drivers.when(() -> DriverManager.getConnection(anyString())).thenReturn(flaky);
+
+                PollStore store = new PollStore(new ObjectMapper(), db);
+
+                assertThatCode(store::close).doesNotThrowAnyException();
+            }
         }
     }
 

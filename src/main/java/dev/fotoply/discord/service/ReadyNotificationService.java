@@ -82,11 +82,9 @@ public class ReadyNotificationService {
                         cancelPending(pollId);
                         ScheduledFuture<?> future = scheduler.schedule(
                                 () -> sendReadyIfStillValid(pollId)
-                                        .subscribe(
-                                                _ -> {
-                                                },
-                                                error -> LOGGER.warn("Ready notification task failed for {}", pollId, error)
-                                        ),
+                                        .doOnError(error -> LOGGER.warn("Ready notification task failed for {}", pollId, error))
+                                        .onErrorComplete()
+                                        .subscribe(),
                                 config.delayMs(),
                                 TimeUnit.MILLISECONDS
                         );

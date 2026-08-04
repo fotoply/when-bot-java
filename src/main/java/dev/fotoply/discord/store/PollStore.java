@@ -109,17 +109,16 @@ public class PollStore implements AutoCloseable {
     }
 
     private boolean pollsColumnExists(String columnName) {
+        boolean exists = false;
         try (Statement statement = connection.createStatement()) {
             ResultSet rs = statement.executeQuery("PRAGMA table_info(polls)");
-            while (rs.next()) {
-                if (columnName.equalsIgnoreCase(rs.getString("name"))) {
-                    return true;
-                }
+            while (!exists && rs.next()) {
+                exists = columnName.equalsIgnoreCase(rs.getString("name"));
             }
         } catch (Exception e) {
             LOGGER.warn("Failed checking polls table info", e);
         }
-        return false;
+        return exists;
     }
 
     public synchronized Poll createPoll(String channelId, String creatorId, List<String> realDates, Set<String> roleIds) throws Exception {
@@ -149,31 +148,33 @@ public class PollStore implements AutoCloseable {
     }
 
     public synchronized Optional<Poll> findById(String pollId) {
+        Optional<Poll> found = Optional.empty();
         try (PreparedStatement stmt = connection.prepareStatement("SELECT * FROM polls WHERE id = ?")) {
             stmt.setString(1, pollId);
             ResultSet rs = stmt.executeQuery();
-            if (!rs.next()) {
-                return Optional.empty();
+            if (rs.next()) {
+                found = Optional.of(hydratePoll(rs));
             }
-            return Optional.of(hydratePoll(rs));
         } catch (Exception e) {
             LOGGER.warn("Failed reading poll {}", pollId, e);
-            return Optional.empty();
+            found = Optional.empty();
         }
+        return found;
     }
 
     public synchronized Optional<Poll> findByMessageId(String messageId) {
+        Optional<Poll> found = Optional.empty();
         try (PreparedStatement stmt = connection.prepareStatement("SELECT * FROM polls WHERE message_id = ? LIMIT 1")) {
             stmt.setString(1, messageId);
             ResultSet rs = stmt.executeQuery();
-            if (!rs.next()) {
-                return Optional.empty();
+            if (rs.next()) {
+                found = Optional.of(hydratePoll(rs));
             }
-            return Optional.of(hydratePoll(rs));
         } catch (Exception e) {
             LOGGER.warn("Failed reading poll by message {}", messageId, e);
-            return Optional.empty();
+            found = Optional.empty();
         }
+        return found;
     }
 
     public synchronized List<Poll> openPolls() {
@@ -482,14 +483,15 @@ public class PollStore implements AutoCloseable {
     }
 
     private boolean isPollOpen(String pollId) throws Exception {
+        boolean open = false;
         try (PreparedStatement stmt = connection.prepareStatement("SELECT closed FROM polls WHERE id = ?")) {
             stmt.setString(1, pollId);
             ResultSet rs = stmt.executeQuery();
-            if (!rs.next()) {
-                return false;
+            if (rs.next()) {
+                open = rs.getInt("closed") == 0;
             }
-            return rs.getInt("closed") == 0;
         }
+        return open;
     }
 
     private boolean isKnownPollDate(String pollId, String date) throws Exception {
@@ -593,18 +595,19 @@ public class PollStore implements AutoCloseable {
     }
 
     public synchronized Optional<String> getChannelConfig(String guildId, String channelId, String key) {
+        Optional<String> value = Optional.empty();
         try (PreparedStatement stmt = connection.prepareStatement("SELECT value FROM channel_config WHERE guild_id = ? AND channel_id = ? AND key = ?")) {
             stmt.setString(1, guildId);
             stmt.setString(2, channelId);
             stmt.setString(3, key);
             ResultSet rs = stmt.executeQuery();
             if (rs.next()) {
-                return Optional.ofNullable(rs.getString("value"));
+                value = Optional.ofNullable(rs.getString("value"));
             }
         } catch (Exception e) {
             LOGGER.warn("Failed reading channel config", e);
         }
-        return Optional.empty();
+        return value;
     }
 
     public synchronized void setChannelConfig(String guildId, String channelId, String key, String value) {

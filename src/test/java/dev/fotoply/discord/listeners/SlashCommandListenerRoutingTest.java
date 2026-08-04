@@ -73,6 +73,36 @@ class SlashCommandListenerRoutingTest {
         verify(handler, never()).handle(event);
     }
 
+    /**
+     * Two beans claiming the same command name would blow up the map build with a duplicate-key
+     * error and take the whole context down; the listener keeps the last one instead.
+     */
+    @Test
+    void slashRouting_whenTwoHandlersShareACommandName_theLastOneWins() {
+        SlashCommandHandler first = mock(SlashCommandHandler.class);
+        SlashCommandHandler second = mock(SlashCommandHandler.class);
+        when(first.commandName()).thenReturn("ping");
+        when(second.commandName()).thenReturn("ping");
+
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class);
+        when(event.getCommandName()).thenReturn("ping");
+        when(second.handle(event)).thenReturn(Mono.empty());
+
+        SlashCommandListener listener = new SlashCommandListener(
+                mock(GatewayDiscordClient.class),
+                pollInteractionHandler,
+                whenSelectInteractionHandler,
+                pollReconciliationHandler,
+                List.of(first, second),
+                false
+        );
+
+        listener.handleSlash(event).block();
+
+        verify(second).handle(event);
+        verify(first, never()).handle(event);
+    }
+
     @Test
     void buttonRouting_whenAnyButtonEvent_delegatesToButtonHandler() {
         SlashCommandHandler handler = mock(SlashCommandHandler.class);

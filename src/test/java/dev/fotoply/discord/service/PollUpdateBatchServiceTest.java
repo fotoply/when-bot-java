@@ -35,6 +35,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.ArgumentMatchers.any;
@@ -111,6 +112,130 @@ class PollUpdateBatchServiceTest {
         service.flushNow("poll-no-reminders").block();
 
         verify(pollService, times(1)).recordPollActivity("poll-no-reminders");
+    }
+
+    /** Without reminders wired in there is no non-responder footer, but the edit still has to happen. */
+    @Test
+    void flushNow_whenReminderServiceAbsent_editsTheMessageWithoutAFooter() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        Message message = mock(Message.class);
+        Guild guild = mock(Guild.class);
+        MessageEditMono editMono = mock(MessageEditMono.class);
+
+        Poll poll = new Poll("poll-no-reminder-edit", "1001", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        poll.setMessageId("2002");
+        when(pollService.findPoll("poll-no-reminder-edit")).thenReturn(Optional.of(poll));
+        when(attachmentService.buildGridImageFile(any(), any(), any())).thenReturn(Mono.just(Optional.empty()));
+        when(client.getChannelById(any(Snowflake.class))).thenReturn(Mono.just(channel));
+        when(channel.getMessageById(any(Snowflake.class))).thenReturn(Mono.just(message));
+        when(channel.getGuild()).thenReturn(Mono.just(guild));
+        when(guild.getId()).thenReturn(Snowflake.of("3003"));
+        when(message.edit()).thenReturn(editMono);
+        when(editMono.withContentOrNull(anyString())).thenReturn(editMono);
+        when(editMono.withComponents(anyList())).thenReturn(editMono);
+        when(editMono.withAttachmentsOrNull(anyList())).thenReturn(editMono);
+        when(editMono.then()).thenReturn(Mono.empty());
+
+        service = withBatchDelay(10L, () -> new PollUpdateBatchService(pollService, attachmentService, null, client));
+        service.flushNow("poll-no-reminder-edit").block();
+
+        verify(editMono).withContentOrNull(anyString());
+        verify(editMono, never()).withFiles(any(MessageCreateFields.File.class));
+        verify(pollService).recordPollActivity("poll-no-reminder-edit");
+    }
+
+    /**
+     * A drain that blows up used to leave the poll marked "running" forever, so every later caller
+     * blocked on a completion nobody would ever finish. The failure has to reach the caller instead.
+     */
+    @Test
+    void flushNow_whenTheDrainFails_failsTheCallerInsteadOfHanging() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+            @Override
+            protected Mono<Void> flushPoll(String pollId) {
+                return Mono.error(new IllegalStateException("drain exploded"));
+            }
+        };
+
+        assertThatThrownBy(() -> service.flushNow("poll-drain-error").block(Duration.ofSeconds(5)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("drain exploded");
+
+        // The failed state must be retired, so a later request can start a fresh drain.
+        assertThatThrownBy(() -> service.flushNow("poll-drain-error").block(Duration.ofSeconds(5)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("drain exploded");
+    }
+
+    /**
+     * A scheduled refresh has nobody waiting on it, so a failure there can only be logged - but it
+     * must not escape as an unhandled reactor error either.
+     */
+    @Test
+    void scheduleRefresh_whenTheFlushFails_swallowsTheErrorAfterLogging() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        AtomicInteger flushAttempts = new AtomicInteger();
+
+        service = withBatchDelay(0L, () -> new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+            @Override
+            protected Mono<Void> flushPoll(String pollId) {
+                flushAttempts.incrementAndGet();
+                return Mono.error(new IllegalStateException("scheduled flush exploded"));
+            }
+        });
+
+        assertThatCode(() -> service.scheduleRefresh("poll-scheduled-error")).doesNotThrowAnyException();
+        assertThat(flushAttempts.get()).isEqualTo(1);
+    }
+
+    /**
+     * Shutdown has to release callers waiting on an in-flight flush, and the drain that comes back
+     * afterwards must notice its state is gone rather than resurrect it.
+     */
+    @Test
+    void stop_whileAFlushIsInFlight_completesWaitersAndDropsTheState() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        CountDownLatch flushStarted = new CountDownLatch(1);
+        CountDownLatch releaseFlush = new CountDownLatch(1);
+        AtomicInteger flushCount = new AtomicInteger();
+
+        service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+            @Override
+            protected Mono<Void> flushPoll(String pollId) {
+                return Mono.fromRunnable(() -> {
+                    flushCount.incrementAndGet();
+                    flushStarted.countDown();
+                    try {
+                        assertThat(releaseFlush.await(5, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+            }
+        };
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        Future<?> waiter = executor.submit(() -> service.flushNow("poll-stop-race").block(Duration.ofSeconds(5)));
+        assertThat(flushStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+        service.stop();
+        releaseFlush.countDown();
+
+        waiter.get(5, TimeUnit.SECONDS);
+        executor.shutdownNow();
+        assertThat(flushCount.get()).isEqualTo(1);
     }
 
     @Test

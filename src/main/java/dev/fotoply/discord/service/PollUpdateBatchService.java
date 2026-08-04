@@ -56,28 +56,27 @@ public class PollUpdateBatchService {
         cancel(pollId);
 
         if (batchDelayMs <= 0L) {
-            requestFlush(pollId).subscribe(
-                    _ -> {
-                    },
-                    error -> LOGGER.warn("Poll refresh flush failed for {}", pollId, error)
-            );
+            subscribeToFlush(pollId);
             return;
         }
 
         AtomicReference<ScheduledFuture<?>> futureRef = new AtomicReference<>();
         ScheduledFuture<?> future = scheduler.schedule(() -> {
             try {
-                requestFlush(pollId).subscribe(
-                        _ -> {
-                        },
-                        error -> LOGGER.warn("Poll refresh flush failed for {}", pollId, error)
-                );
+                subscribeToFlush(pollId);
             } finally {
                 pending.remove(pollId, futureRef.get());
             }
         }, batchDelayMs, TimeUnit.MILLISECONDS);
         futureRef.set(future);
         pending.put(pollId, future);
+    }
+
+    private void subscribeToFlush(String pollId) {
+        requestFlush(pollId)
+                .doOnError(error -> LOGGER.warn("Poll refresh flush failed for {}", pollId, error))
+                .onErrorComplete()
+                .subscribe();
     }
 
     public Mono<Void> flushNow(String pollId) {
@@ -114,7 +113,17 @@ public class PollUpdateBatchService {
         });
 
         if (shouldStartDrain.get()) {
-            drainFlushQueue(pollId, state).subscribe();
+            // A drain that dies without releasing its state would strand the poll: the state stays
+            // marked running so no later request starts a new drain, and every caller waiting on this
+            // completion blocks forever. Retire the state and fail the waiters instead.
+            drainFlushQueue(pollId, state)
+                    .onErrorResume(error -> {
+                        LOGGER.warn("Poll refresh drain failed for {}", pollId, error);
+                        flushStates.remove(pollId, state);
+                        state.completion.completeExceptionally(error);
+                        return Mono.empty();
+                    })
+                    .subscribe();
         }
         return Mono.fromFuture(completion.get());
     }

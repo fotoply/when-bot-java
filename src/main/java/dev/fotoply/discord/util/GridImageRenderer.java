@@ -147,15 +147,12 @@ public final class GridImageRenderer {
         return ordered;
     }
 
+    /** Only reached for a drawn row, so {@link Poll#voters()} is never empty here. */
     private static boolean isAllAvailableColumn(Poll poll, String key) {
         if (Poll.NONE.equals(key)) {
             return false;
         }
-        Set<String> allCurrentVoters = poll.voters();
-        if (allCurrentVoters.isEmpty()) {
-            return false;
-        }
-        return poll.getSelections().getOrDefault(key, Set.of()).containsAll(allCurrentVoters);
+        return poll.getSelections().getOrDefault(key, Set.of()).containsAll(poll.voters());
     }
 
     private static int estimateRowLabelWidth(List<RowProfile> rows, Font font) {

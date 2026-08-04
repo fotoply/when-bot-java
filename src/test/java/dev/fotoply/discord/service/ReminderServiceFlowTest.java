@@ -426,6 +426,107 @@ class ReminderServiceFlowTest {
         assertThat(service.sendReminders(true, null).block()).isZero();
     }
 
+    /** A poll with no role restriction reminds everyone in the channel. */
+    @Test
+    void memberMatchesRoles_whenNoTargetRoles_matchesEveryMember() {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+        Member member = mock(Member.class);
+
+        assertThat(service.memberMatchesRoles(member, null)).isTrue();
+        assertThat(service.memberMatchesRoles(member, Set.of())).isTrue();
+        verify(member, never()).getRoleIds();
+    }
+
+    @Test
+    void deleteTrackedReminder_whenTrackedIdIsBlank_isANoOp() {
+        Poll poll = new Poll("poll-blank-reminder", "1501", "creator", List.of("2026-04-19"), null, 0L);
+        poll.setReminderMessageId("   ");
+
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        PollStore pollStore = mock(PollStore.class);
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        ReminderService service = new ReminderService(client, pollStore);
+
+        assertThat(service.deleteTrackedReminder(poll).block()).isNull();
+        assertThat(service.deleteTrackedReminder(channel, poll).block()).isNull();
+
+        verify(client, never()).getChannelById(ArgumentMatchers.any(Snowflake.class));
+        verify(channel, never()).getMessageById(ArgumentMatchers.any(Snowflake.class));
+    }
+
+    /**
+     * A poll whose message id is present but empty cannot be replied to, so the reminder has to go
+     * out as a plain channel message rather than a reply against a bogus snowflake.
+     */
+    @Test
+    void sendMentionMessages_whenPollMessageIdIsBlank_sendsWithoutAReplyReference() {
+        Poll poll = new Poll("poll-blank-message", "1601", "creator", List.of("2026-04-19"), null, 0L);
+        poll.setMessageId("   ");
+
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        MessageCreateMono createMono = mock(MessageCreateMono.class);
+        Message sent = mock(Message.class);
+        when(sent.getId()).thenReturn(Snowflake.of("7007"));
+        when(channel.createMessage(ArgumentMatchers.anyString())).thenReturn(createMono);
+        stubEmitting(createMono, sent);
+
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+
+        assertThat(service.sendMentionMessages(channel, poll, Set.of("u1")).block()).isEqualTo("7007");
+        verify(createMono, never()).withMessageReference(ArgumentMatchers.any(MessageReferenceData.class));
+    }
+
+    /**
+     * When every mention chunk fails to send there is no message id to track, and the reminder must
+     * not overwrite the tracked id with an empty one.
+     */
+    @Test
+    void processPollReminder_whenNoReminderMessageWasSent_leavesTheTrackedIdAlone() throws Exception {
+        Poll poll = new Poll("poll-no-id", "1701", "creator", List.of("2026-04-19"), null, 0L);
+
+        PollStore pollStore = inMemoryConfigPollStore();
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        GuildMessageChannel channel = mock(GuildMessageChannel.class, RETURNS_DEEP_STUBS);
+        Guild guild = mock(Guild.class, RETURNS_DEEP_STUBS);
+
+        when(client.getChannelById(Snowflake.of("1701")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
+        when(channel.getGuild()).thenReturn(Mono.just(guild));
+        when(guild.getId().asString()).thenReturn("guild-1701");
+
+        ReminderService service = new ReminderService(client, pollStore) {
+            @Override
+            public Mono<Set<String>> nonRespondersForPoll(Poll ignored) {
+                return Mono.just(Set.of("u1"));
+            }
+
+            @Override
+            protected Mono<String> sendMentionMessages(GuildMessageChannel target, Poll ignored, Set<String> userIds) {
+                return Mono.empty();
+            }
+        };
+
+        assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
+        verify(pollStore, never()).setReminderMessageId(ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void stubEmitting(MessageCreateMono createMono, Message sent) {
+        Mockito.doAnswer(invocation -> {
+            CoreSubscriber<? super Message> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onNext(sent);
+            subscriber.onComplete();
+            return null;
+        }).when(createMono).subscribe((CoreSubscriber<? super Message>) ArgumentMatchers.any());
+        Mockito.doAnswer(invocation -> {
+            Subscriber<? super Message> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onNext(sent);
+            subscriber.onComplete();
+            return null;
+        }).when(createMono).subscribe((Subscriber<? super Message>) ArgumentMatchers.any());
+    }
+
     @Test
     void splitMentions_whenMaxLengthSmall_splitsIntoMultipleChunks() {
         ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));

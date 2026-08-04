@@ -1,17 +1,25 @@
 package dev.fotoply.discord;
 
+import discord4j.common.ReactorResources;
 import discord4j.core.DiscordClient;
 import discord4j.core.DiscordClientBuilder;
 import discord4j.core.GatewayDiscordClient;
+import discord4j.core.object.presence.ClientPresence;
 import discord4j.core.shard.GatewayBootstrap;
 import discord4j.gateway.GatewayOptions;
+import discord4j.gateway.GatewayReactorResources;
+import discord4j.gateway.ShardInfo;
 import discord4j.rest.request.RouterOptions;
 import discord4j.rest.RestClient;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.boot.SpringApplication;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.HttpClient;
+
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -99,6 +107,56 @@ class SpringBotTest {
             verify(gatewayBootstrap).login();
             builders.verify(() -> DiscordClientBuilder.create("token-123"));
         }
+    }
+
+    /**
+     * The gateway websocket is a single long-lived connection, so it must not inherit the REST
+     * pool's aggressive idle eviction - it gets Discord4J's default HTTP client instead. The wiring
+     * only runs when Discord4J invokes the customiser, so the test has to invoke it too.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void gatewayDiscordClient_gatewayReactorResourcesCustomiser_keepsTheDefaultHttpClient() {
+        DiscordClientBuilder<DiscordClient, RouterOptions> builder = mock(DiscordClientBuilder.class);
+        DiscordClient discordClient = mock(DiscordClient.class);
+        GatewayBootstrap<GatewayOptions> gatewayBootstrap = mock(GatewayBootstrap.class);
+
+        when(builder.setJacksonResources(any())).thenReturn(builder);
+        when(builder.setReactorResources(any())).thenReturn(builder);
+        when(builder.build()).thenReturn(discordClient);
+        when(discordClient.gateway()).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.setGatewayReactorResources(any())).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.setEnabledIntents(any())).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.setInitialPresence(any())).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.setEntityRetrievalStrategy(any())).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.setMemberRequestFilter(any())).thenReturn(gatewayBootstrap);
+        when(gatewayBootstrap.login()).thenReturn(Mono.just(mock(GatewayDiscordClient.class)));
+
+        ArgumentCaptor<Function<ReactorResources, GatewayReactorResources>> resourcesCaptor =
+                ArgumentCaptor.forClass(Function.class);
+        ArgumentCaptor<Function<ShardInfo, ClientPresence>> presenceCaptor =
+                ArgumentCaptor.forClass(Function.class);
+
+        try (MockedStatic<Env> env = Mockito.mockStatic(Env.class);
+             MockedStatic<DiscordClientBuilder> builders = Mockito.mockStatic(DiscordClientBuilder.class)) {
+            env.when(() -> Env.require("DISCORD_TOKEN")).thenReturn("token-123");
+            builders.when(() -> DiscordClientBuilder.create("token-123")).thenReturn(builder);
+
+            new SpringBot().gatewayDiscordClient();
+        }
+
+        verify(gatewayBootstrap).setGatewayReactorResources(resourcesCaptor.capture());
+        verify(gatewayBootstrap).setInitialPresence(presenceCaptor.capture());
+
+        HttpClient restHttpClient = HttpClient.create();
+        ReactorResources restResources = ReactorResources.builder().httpClient(restHttpClient).build();
+        GatewayReactorResources gatewayResources = resourcesCaptor.getValue().apply(restResources);
+        assertThat(gatewayResources.getHttpClient()).isNotSameAs(restHttpClient);
+        // Everything except the HTTP client is still inherited from the REST resources.
+        assertThat(gatewayResources.getTimerTaskScheduler()).isSameAs(restResources.getTimerTaskScheduler());
+
+        ClientPresence presence = presenceCaptor.getValue().apply(mock(ShardInfo.class));
+        assertThat(presence.getStatusUpdate().activities().get(0).name()).isEqualTo("/when");
     }
 
 }

@@ -60,6 +60,135 @@ class WhenSelectInteractionHandlerTest {
     }
 
     @Test
+    void firstSelect_whenPreviousNavigationSelected_pagesBackwards() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        ReminderService reminderService = mock(ReminderService.class);
+        SessionStore.Session session = new SessionStore.Session();
+        session.setFirstDateStartIndex(46);
+        when(pollService.getOrCreateWhenSession("u-prev")).thenReturn(session);
+        when(pollService.listUpcomingUtcDates(90)).thenReturn(List.of("2026-04-20", "2026-04-21"));
+        when(pollService.buildFirstDateOptionsPage(anyList(), any(Integer.class), any())).thenReturn(
+                List.of(SelectMenu.Option.of("prev", InteractionIds.NAV_FIRST_PREV))
+        );
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-prev");
+        when(event.getValues()).thenReturn(List.of(InteractionIds.NAV_FIRST_PREV));
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, reminderService).handleSelect(event).block();
+
+        // Paging back is the mirror of paging forward, so the page window moves by a full page.
+        assertThat(session.getFirstDateStartIndex()).isEqualTo(23);
+        // No date is chosen yet on this session, so the placeholder must not claim one is.
+        verify(event.edit().withContent("Select a date range")).withComponents(anyList());
+        verify(pollService, never()).formatDateLabel(anyString());
+    }
+
+    @Test
+    void lastSelect_whenSessionHasNoFirstDate_asksForFirstDate() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        ReminderService reminderService = mock(ReminderService.class);
+        when(pollService.findWhenSession("u-nofirst")).thenReturn(new SessionStore.Session());
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-nofirst");
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, reminderService).handleSelect(event).block();
+
+        verify(event.reply().withEphemeral(true)).withContent("Select first date before selecting last date.");
+    }
+
+    @Test
+    void lastSelect_whenLastDateIsNotIso_rejectsBeforeBuildingARange() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        ReminderService reminderService = mock(ReminderService.class);
+
+        SessionStore.Session session = new SessionStore.Session();
+        session.setFirstDate("2026-05-01");
+        when(pollService.findWhenSession("u-noniso")).thenReturn(session);
+        when(pollService.isIsoDate("not-a-date")).thenReturn(false);
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-noniso");
+        when(event.getValues()).thenReturn(List.of("not-a-date"));
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, reminderService).handleSelect(event).block();
+
+        verify(event.reply().withEphemeral(true)).withContent("Last date must be on or after first date.");
+        verify(pollService, never()).buildDateRangeInclusive(anyString(), anyString());
+    }
+
+    @Test
+    void lastSelect_whenRangeIsEmpty_rejectsWithoutCreatingAPoll() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        ReminderService reminderService = mock(ReminderService.class);
+
+        SessionStore.Session session = new SessionStore.Session();
+        session.setFirstDate("2026-05-01");
+        when(pollService.findWhenSession("u-emptyrange")).thenReturn(session);
+        when(pollService.isIsoDate("2026-05-01")).thenReturn(true);
+        when(pollService.buildDateRangeInclusive("2026-05-01", "2026-05-01")).thenReturn(List.of());
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-emptyrange");
+        when(event.getValues()).thenReturn(List.of("2026-05-01"));
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, reminderService).handleSelect(event).block();
+
+        verify(event.reply().withEphemeral(true)).withContent("Range must be 1-20 days inclusive.");
+        verify(pollService, never()).createPollForDateRange(anyString(), anyString(), anyList(), any());
+    }
+
+    /** Reminders are optional wiring; poll creation still has to work without them. */
+    @Test
+    void lastSelect_whenReminderServiceAbsent_stillPostsThePoll() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        SessionStore.Session session = new SessionStore.Session();
+        session.setFirstDate("2026-05-04");
+        Poll poll = new Poll("poll-no-reminders", "2302", "u5", List.of("2026-05-04"), null, 0L);
+        when(pollService.findWhenSession("u5")).thenReturn(session);
+        when(pollService.isIsoDate("2026-05-04")).thenReturn(true);
+        when(pollService.buildDateRangeInclusive("2026-05-04", "2026-05-04")).thenReturn(List.of("2026-05-04"));
+        when(pollService.createPollForDateRange(anyString(), anyString(), anyList(), any())).thenReturn(poll);
+        when(attachmentService.buildGridImageFile(any(), any(), any())).thenReturn(Mono.just(Optional.empty()));
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        MessageChannel channel = mock(MessageChannel.class);
+        InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
+        MessageCreateMono createMono = completedMessageCreateMono("2303");
+
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u5");
+        when(event.getValues()).thenReturn(List.of("2026-05-04"));
+        when(event.deferEdit()).thenReturn(deferEditMono);
+        when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(event.getInteraction().getChannel()).thenReturn(Mono.just(channel));
+        when(channel.getId()).thenReturn(Snowflake.of("2302"));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
+        when(event.getClient()).thenReturn(client);
+        when(channel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.withComponents(anyList())).thenReturn(createMono);
+        when(event.deleteReply()).thenReturn(Mono.empty());
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, null).handleSelect(event).block();
+
+        verify(pollService).linkPollMessage("poll-no-reminders", "2302", "2303");
+        verify(pollService).clearWhenSession("u5");
+        verify(event).deleteReply();
+    }
+
+    @Test
     void lastSelect_whenCreatePollThrows_isSwallowed() throws Exception {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);

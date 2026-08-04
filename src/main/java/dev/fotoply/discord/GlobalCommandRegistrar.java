@@ -69,7 +69,7 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
                     .doOnError(e -> LOGGER.error("Failed guild command registration", e))
                     .collectList()
                     .block();
-            return new RefreshCommandsResult("guild", deleted, synced == null ? 0 : synced.size());
+            return new RefreshCommandsResult("guild", deleted, Objects.requireNonNull(synced).size());
         } else {
             int deleted = pruneStale ? pruneGlobalCommands(applicationService, appId, expectedNames) : 0;
             List<ApplicationCommandData> synced = applicationService.bulkOverwriteGlobalApplicationCommand(appId, commands)
@@ -77,17 +77,15 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
                     .doOnError(e -> LOGGER.error("Failed global command registration", e))
                     .collectList()
                     .block();
-            return new RefreshCommandsResult("global", deleted, synced == null ? 0 : synced.size());
+            return new RefreshCommandsResult("global", deleted, Objects.requireNonNull(synced).size());
         }
     }
 
     private int pruneGlobalCommands(ApplicationService applicationService, long appId, Set<String> expectedNames) {
-        Map<String, ApplicationCommandData> discordCommands = applicationService.getGlobalApplicationCommands(appId)
-                .collectMap(ApplicationCommandData::name)
-                .block();
-        if (discordCommands == null) {
-            return 0;
-        }
+        Map<String, ApplicationCommandData> discordCommands = Objects.requireNonNull(
+                applicationService.getGlobalApplicationCommands(appId)
+                        .collectMap(ApplicationCommandData::name)
+                        .block());
 
         return (int) discordCommands.values().stream()
                 .filter(command -> !expectedNames.contains(command.name()))
@@ -100,12 +98,10 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
     }
 
     private int pruneGuildCommands(ApplicationService applicationService, long appId, long guildId, Set<String> expectedNames) {
-        Map<String, ApplicationCommandData> discordCommands = applicationService.getGuildApplicationCommands(appId, guildId)
-                .collectMap(ApplicationCommandData::name)
-                .block();
-        if (discordCommands == null) {
-            return 0;
-        }
+        Map<String, ApplicationCommandData> discordCommands = Objects.requireNonNull(
+                applicationService.getGuildApplicationCommands(appId, guildId)
+                        .collectMap(ApplicationCommandData::name)
+                        .block());
 
         return (int) discordCommands.values().stream()
                 .filter(command -> !expectedNames.contains(command.name()))
