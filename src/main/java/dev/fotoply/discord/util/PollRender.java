@@ -20,6 +20,7 @@ public final class PollRender {
     private static final Logger LOGGER = LoggerFactory.getLogger(PollRender.class);
     private static final int DISCORD_MESSAGE_LIMIT = 2000;
     private static final String TRUNCATED_MARKER = "... (truncated)\n";
+    private static final String ELLIPSIS = "...";
 
     private PollRender() {
     }
@@ -30,15 +31,11 @@ public final class PollRender {
 
     public static String buildContent(Poll poll, Collection<String> notYetVotedIds) {
         String roleMentionPrefix = roleMentionPrefix(poll);
-        String notYetVotedLine = buildNotYetVotedLine(notYetVotedIds);
+        // Nobody can vote on a closed poll, so pinging the people who never did is only noise.
+        String notYetVotedLine = poll.isClosed() ? "" : buildNotYetVotedLine(notYetVotedIds);
 
         if (poll.getViewMode() == Poll.ViewMode.GRID && !poll.isClosed()) {
-            StringBuilder grid = new StringBuilder();
-            grid.append(roleMentionPrefix);
-            grid.append("Poll (grid view)");
-            if (poll.isClosed()) {
-                grid.append(" (closed)");
-            }
+            StringBuilder grid = new StringBuilder(roleMentionPrefix).append("Poll (grid view)");
             if (!notYetVotedLine.isEmpty()) {
                 grid.append('\n').append(notYetVotedLine);
             }
@@ -69,11 +66,18 @@ public final class PollRender {
             return compactContent;
         }
 
-        int availableForDates = DISCORD_MESSAGE_LIMIT - header.length() - votesLine.length();
-        if (availableForDates < 0) {
-            return overflowFallback(header, votesLine);
+        // The dates are the poll, so everything else gives way to them in turn. The "not yet voted"
+        // footer goes first, whole, before a single date line does.
+        String withoutFooter = assembleContent(header, compactDateLines, votesLine, null, false);
+        if (withoutFooter.length() <= DISCORD_MESSAGE_LIMIT) {
+            return withoutFooter;
         }
 
+        // Then the votes list, which is the part that grows without limit. The dates are budgeted
+        // first and the votes list only gets what is left over. A poll holds at most 20 dates plus the
+        // "none" row, so in practice every date survives and only the votes list is ever shortened;
+        // dropping date rows below is the guard for anything that somehow carries more.
+        int availableForDates = DISCORD_MESSAGE_LIMIT - header.length();
         List<String> reducedDateLines = new ArrayList<>();
         int usedForDates = 0;
         for (int i = 0; i < compactDateLines.size(); i++) {
@@ -88,27 +92,38 @@ public final class PollRender {
         }
 
         boolean truncated = reducedDateLines.size() < compactDateLines.size();
-        return assembleContent(header, reducedDateLines, votesLine, notYetVotedSection, truncated);
+        int usedForMarker = truncated ? TRUNCATED_MARKER.length() : 0;
+        String shortenedVotes = truncate(votesLine, availableForDates - usedForDates - usedForMarker);
+        // The outer truncate only bites when the header alone is over the limit, which takes a role
+        // mention list long enough that there is nothing sensible left to show anyway.
+        return truncate(assembleContent(header, reducedDateLines, shortenedVotes, null, truncated), DISCORD_MESSAGE_LIMIT);
     }
 
     private static String buildHeader(String roleMentionPrefix, Poll poll) {
         return roleMentionPrefix + "Poll" + (poll.isClosed() ? " (closed)" : "") + '\n';
     }
 
-    private static String buildVotesLine(Set<String> voters) {
-        return "Votes: " + voters.stream().sorted().map(id -> "<@" + id + ">")
+    /** Sorted, space separated {@code <@id>} mentions, or {@code null} when there is nothing to mention. */
+    private static @Nullable String mentions(Collection<String> ids) {
+        return ids.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .map(id -> "<@" + id + ">")
                 .reduce((a, b) -> a + " " + b)
-                .orElse("(none)");
+                .orElse(null);
     }
 
-    private static String buildNotYetVotedLine(Collection<String> notYetVotedIds) {
-        if (notYetVotedIds == null || notYetVotedIds.isEmpty()) {
+    private static String buildVotesLine(Set<String> voters) {
+        return "Votes: " + Objects.requireNonNullElse(mentions(voters), "(none)");
+    }
+
+    private static String buildNotYetVotedLine(@Nullable Collection<String> notYetVotedIds) {
+        if (notYetVotedIds == null) {
             return "";
         }
-        String mentions = notYetVotedIds.stream().filter(Objects::nonNull).distinct().sorted().map(id -> "<@" + id + ">")
-                .reduce((a, b) -> a + " " + b)
-                .orElse("");
-        return mentions.isEmpty() ? "" : "Not yet voted: " + mentions;
+        String mentions = mentions(notYetVotedIds);
+        return mentions == null ? "" : "Not yet voted: " + mentions;
     }
 
     private static List<String> buildDateLinesFull(Poll poll, Set<String> allCurrentVoters) {
@@ -116,9 +131,7 @@ public final class PollRender {
         for (String date : poll.getRealDates()) {
             Set<String> voters = poll.getSelections().getOrDefault(date, Set.of());
             boolean all = !allCurrentVoters.isEmpty() && voters.containsAll(allCurrentVoters);
-            String mentions = voters.stream().sorted().map(id -> "<@" + id + ">")
-                    .reduce((a, b) -> a + " " + b)
-                    .orElse("(none)");
+            String mentions = Objects.requireNonNullElse(mentions(voters), "(none)");
             lines.add((all ? "⭐ " : "- ") + displayDate(date) + ": " + mentions + '\n');
         }
         return lines;
@@ -137,10 +150,7 @@ public final class PollRender {
     }
 
     private static String buildNoneLineWithMentions(Set<String> noneUsers) {
-        String mentions = noneUsers.stream().sorted().map(id -> "<@" + id + ">")
-                .reduce((a, b) -> a + " " + b)
-                .orElse("");
-        return "- None of these dates: " + mentions + '\n';
+        return "- None of these dates: " + Objects.requireNonNullElse(mentions(noneUsers), "") + '\n';
     }
 
     private static String buildNoneLineWithCount(int noneVoteCount) {
@@ -160,25 +170,40 @@ public final class PollRender {
         return out.toString();
     }
 
-    private static String overflowFallback(String header, String votesLine) {
-        String headerAndVotes = header + votesLine;
-        if (headerAndVotes.length() <= DISCORD_MESSAGE_LIMIT) {
-            return headerAndVotes;
+    /**
+     * Shortens {@code value} to at most {@code maxLength} characters. Discord renders a mention like
+     * {@code <@123>} or {@code <#123>} as a name only while the whole token is intact, so a cut that
+     * lands inside one leaves visible garbage behind; the cut is moved back to drop that mention whole.
+     */
+    private static String truncate(String value, int maxLength) {
+        if (maxLength <= 0) {
+            return "";
         }
-        if (votesLine.length() <= DISCORD_MESSAGE_LIMIT) {
-            return votesLine;
+        if (value.length() <= maxLength) {
+            return value;
         }
-        return votesLine.substring(0, DISCORD_MESSAGE_LIMIT - 3) + "...";
+        boolean roomForEllipsis = maxLength > ELLIPSIS.length();
+        int cut = roomForEllipsis ? maxLength - ELLIPSIS.length() : maxLength;
+        String kept = value.substring(0, cutBeforeSplitToken(value, cut)).stripTrailing();
+        return roomForEllipsis ? kept + ELLIPSIS : kept;
+    }
+
+    /** Moves {@code cut} back before any {@code <...>} token it would land inside. */
+    private static int cutBeforeSplitToken(String value, int cut) {
+        int openedAt = value.lastIndexOf('<', cut - 1);
+        if (openedAt < 0) {
+            return cut;
+        }
+        // A token that closes before the cut is fully included, so only a later '>' means a split.
+        int closedAt = value.indexOf('>', openedAt);
+        return closedAt >= cut ? openedAt : cut;
     }
 
     private static String roleMentionPrefix(Poll poll) {
-        Set<String> roleIds = poll.getRoleIds();
-        if (roleIds == null || roleIds.isEmpty()) {
-            return "";
-        }
-        return roleIds.stream().sorted().map(id -> "<@&" + id + ">")
+        return poll.getRoleIds().stream().sorted().map(id -> "<@&" + id + ">")
                 .reduce((a, b) -> a + " " + b)
-                .orElse("") + '\n';
+                .map(prefix -> prefix + '\n')
+                .orElse("");
     }
 
     public static Optional<MessageCreateFields.File> buildGridImageFile(Poll poll) {

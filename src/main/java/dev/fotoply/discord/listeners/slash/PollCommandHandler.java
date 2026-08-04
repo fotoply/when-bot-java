@@ -24,6 +24,7 @@ import java.util.Set;
 public class PollCommandHandler implements SlashCommandHandler {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(PollCommandHandler.class);
+    private static final int DISCORD_MESSAGE_LIMIT = 2000;
 
     private final PollService pollService;
     private final PollAttachmentService pollAttachmentService;
@@ -66,17 +67,28 @@ public class PollCommandHandler implements SlashCommandHandler {
                     .withContent("No open polls.");
         }
 
-        StringBuilder builder = new StringBuilder("Open polls:\n");
-        for (Poll poll : open) {
-            builder.append("- #")
-                    .append(poll.getId())
-                    .append(" in <#")
-                    .append(poll.getChannelId())
-                    .append(">\n");
-        }
         return event.reply()
                 .withEphemeral(true)
-                .withContent(builder.toString());
+                .withContent(renderOpenPollList(open));
+    }
+
+    /**
+     * A busy guild can accumulate more open polls than fit in one message, and Discord rejects the
+     * whole reply when that happens - which shows up as the command simply never answering. Drop the
+     * overflow instead and say how many were left out.
+     */
+    private static String renderOpenPollList(List<Poll> open) {
+        StringBuilder builder = new StringBuilder("Open polls:\n");
+        for (int i = 0; i < open.size(); i++) {
+            Poll poll = open.get(i);
+            String line = "- #" + poll.getId() + " in <#" + poll.getChannelId() + ">\n";
+            String remainderNotice = "... and " + (open.size() - i) + " more\n";
+            if (builder.length() + line.length() + remainderNotice.length() > DISCORD_MESSAGE_LIMIT) {
+                return builder.append(remainderNotice).toString();
+            }
+            builder.append(line);
+        }
+        return builder.toString();
     }
 
     private Mono<Void> handleRepost(ChatInputInteractionEvent event, ApplicationCommandInteractionOption subcommand) {

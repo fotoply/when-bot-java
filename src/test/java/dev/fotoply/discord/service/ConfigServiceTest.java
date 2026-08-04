@@ -81,6 +81,17 @@ class ConfigServiceTest {
     }
 
     @Test
+    void setReminders_whenIntervalHoursOverflowsInt_clampsInsteadOfWrappingToAnHour() {
+        // The command option is a plain Discord integer, so an admin can submit far more than an int
+        // holds. Narrowing that without clamping wraps a "practically never" interval into hourly spam.
+        String error = configService.setReminders(GUILD_ID, CHANNEL_ID, null, 4_294_967_297L, null, false);
+
+        assertThat(error).isNull();
+        verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_INTERVAL_HOURS,
+                Integer.toString(Integer.MAX_VALUE));
+    }
+
+    @Test
     void setReminders_whenStartTimeInvalid_returnsValidationError() {
         String error = configService.setReminders(GUILD_ID, CHANNEL_ID, null, null, "08:30", true);
 

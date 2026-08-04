@@ -246,20 +246,21 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenContentOverLimit_keepsVotesMentionsAndCompactsDates() {
-        List<String> dates = IntStream.rangeClosed(1, 160)
-                .mapToObj(i -> "2026-05-" + String.format("%02d", (i % 28) + 1) + "-" + i)
-                .toList();
+        List<String> dates = twentyDates();
         Poll poll = new Poll("poll1", "channel1", "user1", dates, null, 0L);
+        List<String> voters = snowflakes("10000000000000", 20);
         for (String date : dates) {
-            poll.getSelections().put(date, new LinkedHashSet<>(Set.of("u1", "u2")));
+            poll.getSelections().get(date).addAll(voters);
         }
 
         String content = PollRender.buildContent(poll);
 
+        // Per-date mentions do not fit, so the date rows fall back to counts - but the votes line
+        // itself still names everyone.
         assertThat(content.length()).isLessThanOrEqualTo(2000);
-        assertThat(content).contains("Votes: <@u1> <@u2>");
-        assertThat(content).doesNotContain("Votes: 2");
-        assertThat(content).contains("2026-05-", ": 2 votes");
+        assertThat(content).contains("Votes: <@" + voters.getFirst() + ">");
+        assertThat(content).doesNotContain("Votes: 20");
+        assertThat(content).contains(": 20 votes");
     }
 
     @Test
@@ -291,24 +292,6 @@ class PollRenderTest {
 
         assertThat(content).contains(": 0 votes");
         assertThat(content).doesNotContain("⭐");
-    }
-
-    @Test
-    void listRender_buildContent_whenTruncating_prioritizesDroppingDateLinesBeforeVotesFooter() {
-        List<String> dates = IntStream.rangeClosed(1, 260)
-                .mapToObj(i -> "2026-06-" + String.format("%02d", (i % 28) + 1) + "-" + i)
-                .toList();
-        Poll poll = new Poll("poll-priority", "channel1", "user1", dates, null, 0L);
-        for (String date : dates) {
-            poll.getSelections().put(date, new LinkedHashSet<>(Set.of("u1", "u2", "u3", "u4")));
-        }
-
-        String content = PollRender.buildContent(poll);
-
-        assertThat(content.length()).isLessThanOrEqualTo(2000);
-        assertThat(content).contains("... (truncated)");
-        assertThat(content).contains("Votes: <@u1> <@u2> <@u3> <@u4>");
-        assertThat(content).doesNotContain("Votes: 4");
     }
 
     @Test
@@ -400,7 +383,7 @@ class PollRenderTest {
     }
 
     @Test
-    void listRender_buildContent_whenHeaderPushesOverLimit_butVotesFit_returnsVotesOnlyLine() {
+    void listRender_buildContent_whenRoleMentionsAndVotesOverflow_keepsRolesAndDatesAndShortensVotes() {
         List<String> dates = List.of("2026-04-19");
         Set<String> roles = new LinkedHashSet<>();
         for (int i = 1; i <= 60; i++) {
@@ -414,14 +397,15 @@ class PollRenderTest {
 
         String content = PollRender.buildContent(poll);
 
-        assertThat(content).startsWith("Votes: ");
-        assertThat(content).doesNotContain("Poll");
+        assertThat(content).startsWith("<@&role-1-long-id>");
+        assertThat(content).contains("Poll\n");
+        assertThat(content).contains("Sun 19/04");
+        assertThat(content).endsWith("...");
         assertThat(content.length()).isLessThanOrEqualTo(2000);
-        assertThat(content).doesNotEndWith("...");
     }
 
     @Test
-    void listRender_buildContent_whenVotesLineStillOverLimit_truncatesWithEllipsis() {
+    void listRender_buildContent_whenVotesLineAloneOverflows_keepsDatesAndTruncatesVotesWithEllipsis() {
         Poll poll = new Poll("poll-overflow-truncate", "channel1", "user1", List.of("2026-04-19"), null, 0L);
         for (int i = 1; i <= 700; i++) {
             poll.getSelections().get("2026-04-19").add("very-long-user-id-" + i);
@@ -429,9 +413,126 @@ class PollRenderTest {
 
         String content = PollRender.buildContent(poll);
 
-        assertThat(content).startsWith("Votes: ");
-        assertThat(content.length()).isEqualTo(2000);
+        // The date row is bounded and cheap, so it survives; the unbounded votes list is what is cut.
+        assertThat(content).startsWith("Poll\n⭐ Sun 19/04: 700 votes\n");
+        assertThat(content).contains("Votes: ");
+        // Not exactly 2000: the cut backs off to the last whole mention rather than splitting one.
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
         assertThat(content).endsWith("...");
+        assertNoSplitMentions(content);
+    }
+
+    /** Half a mention renders as broken literal text, so no {@code <...>} token may straddle a cut. */
+    private static void assertNoSplitMentions(String content) {
+        assertThat(content.replaceAll("<[^<>]*>", "")).doesNotContain("<");
+    }
+
+    @Test
+    void listRender_buildContent_whenVotesLineIsTruncated_cutsWholeMentionsOnly() {
+        Poll poll = new Poll("poll-split-mention", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        List<String> voters = snowflakes("10000000000000", 700);
+        poll.getSelections().get("2026-04-19").addAll(voters);
+
+        String content = PollRender.buildContent(poll);
+
+        assertNoSplitMentions(content);
+        assertThat(content).endsWith("...");
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+    }
+
+    @Test
+    void listRender_buildContent_whenRoleMentionsFillTheHeader_cutsWholeRoleMentionsOnly() {
+        Set<String> roles = new LinkedHashSet<>(snowflakes("90000000000000", 120));
+        Poll poll = new Poll("poll-split-role", "channel1", "user1", List.of("2026-04-19"), roles, 0L);
+        poll.getSelections().get("2026-04-19").addAll(snowflakes("10000000000000", 40));
+
+        String content = PollRender.buildContent(poll);
+
+        assertNoSplitMentions(content);
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+    }
+
+    @Test
+    void listRender_buildContent_whenPollClosed_omitsNotYetVotedFooter() {
+        Poll poll = new Poll("poll-closed-footer", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setClosed(true);
+
+        String content = PollRender.buildContent(poll, List.of("u4", "u5"));
+
+        assertThat(content).startsWith("Poll (closed)");
+        assertThat(content).doesNotContain("Not yet voted");
+    }
+
+    /** Realistic snowflake-sized ids, so the mention lists are as long as they are in a real guild. */
+    private static List<String> snowflakes(String prefix, int count) {
+        List<String> ids = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            ids.add(prefix + "%04d".formatted(i));
+        }
+        return ids;
+    }
+
+    private static List<String> twentyDates() {
+        List<String> dates = new ArrayList<>();
+        for (int day = 1; day <= 20; day++) {
+            dates.add("2026-04-%02d".formatted(day));
+        }
+        return dates;
+    }
+
+    @Test
+    void listRender_buildContent_whenEverythingFits_keepsBothDatesAndFooter() {
+        List<String> dates = twentyDates();
+        Poll poll = new Poll("poll-footer-fits", "channel1", "user1", dates, null, 0L);
+        poll.getSelections().get(dates.getFirst()).add("100000000000000001");
+
+        String content = PollRender.buildContent(poll, List.of("200000000000000001"));
+
+        assertThat(content).contains("Not yet voted: <@200000000000000001>");
+        assertThat(content).contains("Wed 01/04").contains("Mon 20/04");
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+    }
+
+    @Test
+    void listRender_buildContent_whenFooterWouldNotFit_dropsFooterAndKeepsEveryDate() {
+        List<String> dates = twentyDates();
+        Poll poll = new Poll("poll-footer-overflow", "channel1", "user1", dates, null, 0L);
+        for (String voter : snowflakes("10000000000000", 60)) {
+            for (String date : dates) {
+                poll.getSelections().get(date).add(voter);
+            }
+        }
+
+        String content = PollRender.buildContent(poll, snowflakes("20000000000000", 10));
+
+        // Dates are the poll; the footer is the part that gives way.
+        assertThat(content).doesNotContain("Not yet voted");
+        assertThat(content).doesNotContain("truncated");
+        for (String date : dates) {
+            assertThat(content).contains(DateUtil.dayMonthLabel(date));
+        }
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
+    }
+
+    @Test
+    void listRender_buildContent_whenVotesStillDoNotFitWithoutFooter_shortensVotesAndKeepsEveryDate() {
+        List<String> dates = twentyDates();
+        Poll poll = new Poll("poll-votes-shortened", "channel1", "user1", dates, null, 0L);
+        for (String voter : snowflakes("10000000000000", 80)) {
+            poll.getSelections().get(dates.getFirst()).add(voter);
+        }
+
+        String content = PollRender.buildContent(poll, snowflakes("20000000000000", 10));
+
+        // Footer first, then the votes list - a poll caps out at 20 dates, so the dates always fit.
+        assertThat(content).doesNotContain("Not yet voted");
+        assertThat(content).doesNotContain("... (truncated)");
+        for (String date : dates) {
+            assertThat(content).contains(DateUtil.dayMonthLabel(date));
+        }
+        assertThat(content).contains("Votes: ");
+        assertThat(content).endsWith("...");
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
     }
 }
 

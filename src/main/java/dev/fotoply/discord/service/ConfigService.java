@@ -41,7 +41,9 @@ public class ConfigService {
         }
 
         if (intervalHours != null) {
-            int clamped = (int) Math.max(1, intervalHours);
+            // The slash command option is an unbounded Discord integer; narrowing it straight to int
+            // would wrap large values back down into "remind every hour or two".
+            int clamped = (int) Math.clamp(intervalHours, 1L, Integer.MAX_VALUE);
             pollStore.setChannelConfig(guildId, channelId, ChannelConfigKeys.REMINDERS_INTERVAL_HOURS, Integer.toString(clamped));
         }
 

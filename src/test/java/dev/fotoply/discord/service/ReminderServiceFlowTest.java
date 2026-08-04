@@ -25,8 +25,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
@@ -60,7 +62,7 @@ class ReminderServiceFlowTest {
 
         ReminderService service = new ReminderService(client, pollStore) {
             @Override
-            protected Mono<Integer> processPollReminder(Poll ignored, boolean force) {
+            protected Mono<Integer> processPollReminder(Poll ignored, boolean force, Mono<ReminderConfig> config) {
                 return Mono.error(new RuntimeException("processing failed"));
             }
         };
@@ -83,7 +85,7 @@ class ReminderServiceFlowTest {
             }
 
             @Override
-            protected Mono<Integer> processPollReminder(Poll poll, boolean force) {
+            protected Mono<Integer> processPollReminder(Poll poll, boolean force, Mono<ReminderConfig> config) {
                 return "poll-stuck".equals(poll.getId()) ? Mono.never() : Mono.just(1);
             }
         };
@@ -116,12 +118,63 @@ class ReminderServiceFlowTest {
 
         ReminderService service = new ReminderService(client, pollStore) {
             @Override
-            protected Mono<Integer> processPollReminder(Poll poll, boolean force) {
+            protected Mono<Integer> processPollReminder(Poll poll, boolean force, Mono<ReminderConfig> config) {
                 return Mono.just("poll-keep".equals(poll.getId()) ? 1 : 99);
             }
         };
 
         assertThat(service.sendReminders(true, "2001").block()).isEqualTo(1);
+    }
+
+    @Test
+    void sendReminders_whenChannelHasSeveralOpenPolls_remindsAllOfThemInOneSweep() {
+        // The reminder throttle (last-sent / last-slot) lives on the channel, but polls are processed
+        // one at a time. Persisting the throttle for the first poll must not make the sweep consider
+        // the remaining polls in that same channel already reminded.
+        Poll newer = new Poll("poll-newer", "5001", "creator", List.of("2026-04-19"), null, 0L);
+        Poll older = new Poll("poll-older", "5001", "creator", List.of("2026-04-20"), null, 0L);
+
+        PollStore pollStore = inMemoryConfigPollStore();
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        GuildMessageChannel channel = mock(GuildMessageChannel.class, RETURNS_DEEP_STUBS);
+        Guild guild = mock(Guild.class, RETURNS_DEEP_STUBS);
+
+        when(pollStore.openPolls()).thenReturn(List.of(newer, older));
+        when(client.getChannelById(Snowflake.of("5001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
+        when(channel.getGuild()).thenReturn(Mono.just(guild));
+        when(guild.getId().asString()).thenReturn("guild-5001");
+
+        ReminderService service = new ReminderService(client, pollStore) {
+            @Override
+            public Mono<Set<String>> nonRespondersForPoll(Poll poll) {
+                return Mono.just(Set.of("u1"));
+            }
+
+            @Override
+            protected Mono<String> sendMentionMessages(GuildMessageChannel target, Poll poll, Set<String> userIds) {
+                return Mono.just("sent-" + poll.getId());
+            }
+        };
+
+        assertThat(service.sendReminders(false, null).block()).isEqualTo(2);
+    }
+
+    /**
+     * A PollStore stub whose channel_config reads reflect writes, so throttle bookkeeping behaves the
+     * way it does against a real database within a single sweep.
+     */
+    private static PollStore inMemoryConfigPollStore() {
+        PollStore pollStore = mock(PollStore.class);
+        Map<String, String> config = new ConcurrentHashMap<>();
+        when(pollStore.getChannelConfig(ArgumentMatchers.anyString(), ArgumentMatchers.anyString(), ArgumentMatchers.anyString()))
+                .thenAnswer(invocation -> Optional.ofNullable(config.get(
+                        invocation.getArgument(0) + "|" + invocation.getArgument(1) + "|" + invocation.getArgument(2))));
+        Mockito.doAnswer(invocation -> config.put(
+                        invocation.getArgument(0) + "|" + invocation.getArgument(1) + "|" + invocation.getArgument(2),
+                        invocation.getArgument(3)))
+                .when(pollStore).setChannelConfig(ArgumentMatchers.anyString(), ArgumentMatchers.anyString(),
+                        ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
+        return pollStore;
     }
 
     @Test
@@ -729,6 +782,36 @@ class ReminderServiceFlowTest {
 
         assertThat(firstId).isEqualTo("1305");
         verify(failingReplyMono).withMessageReference(ArgumentMatchers.any(MessageReferenceData.class));
+    }
+
+    @Test
+    void sendMentionMessages_whenMentionsSpanSeveralChunks_sendsEveryChunkExactlyOnce() {
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        Poll poll = new Poll("poll-chunk-retry", "1301", "creator", List.of("2026-04-19"), null, 0L);
+        poll.setMessageId("1307");
+        String prefix = "Reminder: please respond to the poll above\n";
+
+        MessageCreateMono firstChunk = completedMessageCreateMono("2001");
+        MessageCreateMono failingSecondChunk = failedMessageCreateMono(new RuntimeException("rate limited"));
+        MessageCreateMono retriedSecondChunk = completedMessageCreateMono("2002");
+        when(channel.getId()).thenReturn(Snowflake.of("1301"));
+        when(channel.createMessage(prefix + "chunk-a")).thenReturn(firstChunk);
+        when(channel.createMessage(prefix + "chunk-b"))
+                .thenReturn(failingSecondChunk)
+                .thenReturn(retriedSecondChunk);
+
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class)) {
+            @Override
+            protected List<String> splitMentions(Set<String> users, int maxLen) {
+                return List.of("chunk-a", "chunk-b");
+            }
+        };
+
+        assertThat(service.sendMentionMessages(channel, poll, Set.of("u1", "u2")).block()).isEqualTo("2001");
+        // The second chunk carries the users who did not fit in the first message; skipping it, or
+        // resending the first chunk while retrying it, are both visible to everyone in the channel.
+        verify(channel, times(1)).createMessage(prefix + "chunk-a");
+        verify(channel, times(2)).createMessage(prefix + "chunk-b");
     }
 
     @Test

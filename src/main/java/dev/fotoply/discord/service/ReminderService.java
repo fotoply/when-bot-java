@@ -10,6 +10,7 @@ import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
 import discord4j.core.spec.legacy.LegacyMessageReferenceSpec;
 import discord4j.discordjson.json.MessageReferenceData;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -94,9 +96,17 @@ public class ReminderService {
     }
 
     public Mono<Integer> sendReminders(boolean force, String channelFilterId) {
+        // The throttle state (last sent / last slot) is stored per channel, but polls are processed one
+        // at a time and each one persists that state after sending. Without a snapshot taken once per
+        // channel, the first poll's write would make every later poll in the same channel look as if it
+        // had just been reminded, and those polls would never get a scheduled reminder at all.
+        Map<String, Mono<ReminderConfig>> configSnapshots = new ConcurrentHashMap<>();
+
         return Flux.defer(() -> {
                     List<Poll> openPolls = pollStore.openPolls();
                     LOGGER.info("Reminder sweep start: force={}, channelFilterId={}, openPollCount={}", force, channelFilterId, openPolls.size());
+                    // Cleared per subscription so a re-run of this Mono re-reads current config.
+                    configSnapshots.clear();
                     return Flux.fromIterable(openPolls);
                 })
                 .filter(poll -> channelFilterId == null || channelFilterId.equals(poll.getChannelId()))
@@ -104,10 +114,10 @@ public class ReminderService {
                         poll.getId(),
                         poll.getChannelId(),
                         poll.isClosed(),
-                        poll.getRoleIds() == null ? 0 : poll.getRoleIds().size()))
+                        poll.getRoleIds().size()))
                 // Polls are processed one at a time to stay friendly to rate limits, so a single poll
                 // that never completes would starve every channel behind it. Bound each one.
-                .concatMap(poll -> processPollReminder(poll, force)
+                .concatMap(poll -> processPollReminder(poll, force, channelConfigSnapshot(configSnapshots, poll.getChannelId()))
                         .timeout(perPollTimeout(), Mono.fromSupplier(() -> {
                             LOGGER.warn("Reminder processing timed out after {} for poll {}, continuing sweep", perPollTimeout(), poll.getId());
                             return 0;
@@ -184,9 +194,16 @@ public class ReminderService {
         return false;
     }
 
+    private Mono<ReminderConfig> channelConfigSnapshot(Map<String, Mono<ReminderConfig>> snapshots, String channelId) {
+        return snapshots.computeIfAbsent(channelId, id -> Mono.defer(() -> reminderConfig(id)).cache());
+    }
+
     protected Mono<Integer> processPollReminder(Poll poll, boolean force) {
-        return reminderConfig(poll.getChannelId())
-                .flatMap(config -> processPollReminder(poll, force, config));
+        return processPollReminder(poll, force, reminderConfig(poll.getChannelId()));
+    }
+
+    protected Mono<Integer> processPollReminder(Poll poll, boolean force, Mono<ReminderConfig> configMono) {
+        return configMono.flatMap(config -> processPollReminder(poll, force, config));
     }
 
     private Mono<Integer> processPollReminder(Poll poll, boolean force, ReminderConfig config) {
@@ -283,31 +300,47 @@ public class ReminderService {
             return Mono.empty();
         }
 
-        if (poll.getMessageId() != null && !poll.getMessageId().isBlank()) {
-            try {
-                MessageReferenceData replyReference = new LegacyMessageReferenceSpec()
-                        .setMessageId(Snowflake.of(poll.getMessageId()))
-                        .setChannelId(channel.getId())
-                        .setFailIfNotExists(false)
-                        .asRequest();
-
-                return Flux.fromIterable(chunks)
-                        .concatMap(chunk -> channel.createMessage(prefix + chunk).withMessageReference(replyReference))
-                        .onErrorResume(error -> {
-                            LOGGER.warn("Failed replying to poll message {} for reminders, falling back to channel message", poll.getMessageId(), error);
-                            return Flux.fromIterable(chunks).concatMap(chunk -> channel.createMessage(prefix + chunk));
-                        })
-                        .map(message -> message.getId().asString())
-                        .next();
-            } catch (Exception invalidReference) {
-                LOGGER.warn("Invalid poll message reference {} for reminder reply", poll.getMessageId(), invalidReference);
-            }
-        }
+        MessageReferenceData replyReference = replyReferenceFor(channel, poll);
 
         return Flux.fromIterable(chunks)
-                .concatMap(chunk -> channel.createMessage(prefix + chunk))
+                .concatMap(chunk -> sendMentionChunk(channel, prefix + chunk, replyReference))
                 .map(message -> message.getId().asString())
-                .next();
+                // Only the first id is tracked, but reducing instead of taking next() matters: next()
+                // cancels the flux as soon as the first message lands, which would silently drop every
+                // non-responder who did not fit into that first message.
+                .reduce((firstId, laterId) -> firstId);
+    }
+
+    /**
+     * Falls back to a plain channel message per chunk. Retrying the whole batch instead would re-ping
+     * everyone who was already mentioned by a chunk that went out fine.
+     */
+    private Mono<Message> sendMentionChunk(GuildMessageChannel channel, String content, @Nullable MessageReferenceData replyReference) {
+        if (replyReference == null) {
+            return channel.createMessage(content);
+        }
+        return Mono.defer(() -> channel.createMessage(content).withMessageReference(replyReference))
+                .onErrorResume(error -> {
+                    LOGGER.warn("Failed replying to the poll message for reminders, falling back to a channel message", error);
+                    return channel.createMessage(content);
+                });
+    }
+
+    private @Nullable MessageReferenceData replyReferenceFor(GuildMessageChannel channel, Poll poll) {
+        String pollMessageId = poll.getMessageId();
+        if (pollMessageId == null || pollMessageId.isBlank()) {
+            return null;
+        }
+        try {
+            return new LegacyMessageReferenceSpec()
+                    .setMessageId(Snowflake.of(pollMessageId))
+                    .setChannelId(channel.getId())
+                    .setFailIfNotExists(false)
+                    .asRequest();
+        } catch (Exception invalidReference) {
+            LOGGER.warn("Invalid poll message reference {} for reminder reply", pollMessageId, invalidReference);
+            return null;
+        }
     }
 
     protected List<String> splitMentions(Set<String> users, int maxLen) {

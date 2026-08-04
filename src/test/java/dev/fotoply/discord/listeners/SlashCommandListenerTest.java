@@ -17,7 +17,9 @@ import discord4j.core.object.entity.channel.MessageChannel;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.mockito.ArgumentCaptor;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -126,6 +128,29 @@ class SlashCommandListenerTest {
         listener.handleSlash(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Open polls:\n- #poll-new in <#channel-2>\n- #poll-old in <#channel-1>\n");
+    }
+
+    @Test
+    void pollSlash_listRequested_whenManyOpenPolls_staysWithinDiscordLimit() {
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
+        List<Poll> open = new ArrayList<>();
+        for (int i = 1; i <= 80; i++) {
+            open.add(new Poll("pollid%06d".formatted(i), "10000000000000%04d".formatted(i), "creator",
+                    List.of("2026-04-19"), null, i));
+        }
+
+        when(event.getCommandName()).thenReturn("poll");
+        when(event.getOptions()).thenReturn(List.of(sub));
+        when(sub.getName()).thenReturn("list");
+        when(pollStore.openPolls()).thenReturn(open);
+
+        listener.handleSlash(event);
+
+        ArgumentCaptor<String> content = ArgumentCaptor.forClass(String.class);
+        verify(event.reply().withEphemeral(true)).withContent(content.capture());
+        assertThat(content.getValue().length()).isLessThanOrEqualTo(2000);
+        assertThat(content.getValue()).startsWith("Open polls:\n");
     }
 
     @Test
