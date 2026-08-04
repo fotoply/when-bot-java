@@ -15,7 +15,9 @@ import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -41,7 +43,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(PermissionSet.none(), Optional.of(Snowflake.of("1")), List.of());
         when(permissionService.isAdmin(PermissionSet.none())).thenReturn(false);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Admin only command.");
     }
@@ -52,7 +54,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.empty(), List.of());
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("This command can only run in a guild channel.");
     }
@@ -63,7 +65,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of());
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Missing subcommand");
     }
@@ -77,7 +79,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(unknown));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Unknown config subcommand");
     }
@@ -93,7 +95,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(reminders));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("summary-value");
     }
@@ -118,7 +120,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(reminders));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
     }
@@ -134,9 +136,25 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(reminders));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Unknown action");
+    }
+
+    @Test
+    void readySubcommand_whenActionShow_repliesWithSummary() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption ready = mock(ApplicationCommandInteractionOption.class);
+        when(ready.getName()).thenReturn("ready");
+        when(ready.getOption("action")).thenReturn(Optional.empty());
+        when(configService.readySummary("1", "2")).thenReturn("ready-summary-value");
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        run(event);
+
+        verify(event.reply().withEphemeral(true)).withContent("ready-summary-value");
     }
 
     @Test
@@ -155,7 +173,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Ready config updated.");
     }
@@ -171,7 +189,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Unknown action");
     }
@@ -192,7 +210,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Invalid ready delay");
     }
@@ -209,7 +227,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(defaultRole));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Missing role option.");
     }
@@ -225,7 +243,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(defaultRole));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Unknown action");
     }
@@ -241,7 +259,7 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(refresh));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(globalCommandRegistrar).refreshCommands();
         verify(event.reply().withEphemeral(true)).withContent("Commands refreshed (global). Deleted: 2, synced: 4.");
@@ -257,9 +275,24 @@ class ConfigCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(refresh));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Failed to refresh commands. Check logs for details.");
+    }
+
+    /**
+     * Subscribes and surfaces anything the chain reports. Assembling the reply is not the same as
+     * returning it: the mocked reply records {@code withContent} either way, so a handler branch that
+     * built the right reply but returned nothing usable would still satisfy a bare {@code verify}.
+     */
+    private void run(ChatInputInteractionEvent event) {
+        Mono<Void> result = handler.handle(event);
+        assertThat(result).isNotNull();
+
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        result.subscribe(ignored -> {
+        }, error::set);
+        assertThat(error.get()).isNull();
     }
 
     private ChatInputInteractionEvent baseEvent(PermissionSet perms,

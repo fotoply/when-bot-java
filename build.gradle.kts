@@ -12,6 +12,7 @@ buildscript {
 plugins {
     java
     id("org.springframework.boot") version "4.0.5"
+    id("info.solidsoft.pitest") version "1.19.0"
     jacoco
 }
 
@@ -54,6 +55,16 @@ tasks.jar {
 
 tasks.bootJar {
     archiveFileName.set("${project.name}.jar")
+}
+
+pitest {
+    pitestVersion.set("1.25.9")
+    junit5PluginVersion.set("1.2.3")
+    targetClasses.set(listOf("dev.fotoply.discord.*"))
+    targetTests.set(listOf("dev.fotoply.discord.*"))
+    threads.set(Runtime.getRuntime().availableProcessors())
+    outputFormats.set(listOf("HTML", "XML"))
+    timestampedReports.set(false)
 }
 
 tasks.jacocoTestReport {

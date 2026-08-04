@@ -293,7 +293,7 @@ class PollUpdateBatchServiceTest {
 
         service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
             @Override
-            protected Mono<@NonNull Void> flushPoll(String pollId) {
+            protected Mono< Void> flushPoll(String pollId) {
                 return Mono.fromRunnable(() -> {
                     peakInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
                     try {
@@ -551,7 +551,7 @@ class PollUpdateBatchServiceTest {
         }
 
         @Override
-        protected Mono<@NonNull Void> editPollMessage(Poll poll, Message message, Optional<Snowflake> guildId) {
+        protected Mono<Void> editPollMessage(Poll poll, Message message, Optional<Snowflake> guildId) {
             messageEditCount.incrementAndGet();
             return Mono.empty();
         }

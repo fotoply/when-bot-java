@@ -1,14 +1,19 @@
 package dev.fotoply.discord.listeners;
 
 import dev.fotoply.discord.store.Poll;
+import dev.fotoply.discord.util.GridImageRenderer.RowProfile;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.entity.Guild;
 import discord4j.core.object.entity.Member;
+import discord4j.core.object.entity.User;
 import discord4j.core.spec.MessageCreateFields;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Mono;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 
@@ -20,6 +25,9 @@ import static org.mockito.Mockito.when;
 class PollAttachmentServiceTest {
 
     private final PollAttachmentService service = new PollAttachmentService();
+
+    @TempDir
+    Path tempDir;
 
     @Test
     void buildGridImageFile_whenOpenAndViewModeList_returnsEmpty() {
@@ -80,6 +88,138 @@ class PollAttachmentServiceTest {
 
         assertThat(file).isPresent();
         assertThat(file.orElseThrow()).isPresent();
+    }
+
+    // ------------------------------------------------------- avatar download
+
+    @Test
+    void fetchAvatarBytes_whenUrlMissingOrBlank_skipsTheDownloadAndYieldsNoBytes() {
+        assertThat(service.fetchAvatarBytes(null).block()).isEmpty();
+        assertThat(service.fetchAvatarBytes("").block()).isEmpty();
+        assertThat(service.fetchAvatarBytes("   ").block()).isEmpty();
+    }
+
+    @Test
+    void fetchAvatarBytes_whenUrlReadable_returnsTheFullContent() throws Exception {
+        Path avatar = tempDir.resolve("avatar.png");
+        byte[] content = {1, 2, 3, 4, 5};
+        Files.write(avatar, content);
+
+        Optional<byte[]> bytes = service.fetchAvatarBytes(avatar.toUri().toString()).block();
+
+        assertThat(bytes).isPresent();
+        assertThat(bytes.orElseThrow()).isEqualTo(content);
+    }
+
+    @Test
+    void fetchAvatarBytes_whenUrlUnreadable_yieldsNoBytesInsteadOfFailing() {
+        Path missing = tempDir.resolve("absent.png");
+
+        assertThat(service.fetchAvatarBytes(missing.toUri().toString()).block()).isEmpty();
+    }
+
+    // ------------------------------------------------------- profile resolution
+
+    @Test
+    void resolveGridProfiles_whenGuildMemberResolves_usesDisplayNameAndDownloadedAvatar() throws Exception {
+        Path avatar = tempDir.resolve("member-avatar.png");
+        byte[] content = {9, 8, 7};
+        Files.write(avatar, content);
+
+        Poll poll = pollWithVoters("poll-member", "1001");
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        Guild guild = mock(Guild.class);
+        Member member = mock(Member.class);
+        when(client.getGuildById(Snowflake.of("2001"))).thenReturn(Mono.just(guild));
+        when(guild.getMemberById(Snowflake.of("1001"))).thenReturn(Mono.just(member));
+        when(member.getDisplayName()).thenReturn("Alpha Beta Gamma");
+        when(member.getEffectiveAvatarUrl()).thenReturn(avatar.toUri().toString());
+
+        List<RowProfile> rows = service.resolveGridProfiles(poll, Optional.of(Snowflake.of("2001")), client).block();
+
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst().userId()).isEqualTo("1001");
+        assertThat(rows.getFirst().label()).isEqualTo("Alpha Beta");
+        assertThat(rows.getFirst().avatarBytes()).isEqualTo(content);
+    }
+
+    @Test
+    void resolveGridProfiles_whenMemberLookupFails_fallsBackToTheGlobalUserProfile() {
+        Poll poll = pollWithVoters("poll-user-fallback", "1001");
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        Guild guild = mock(Guild.class);
+        User user = mock(User.class);
+        when(client.getGuildById(Snowflake.of("2001"))).thenReturn(Mono.just(guild));
+        when(guild.getMemberById(Snowflake.of("1001"))).thenReturn(Mono.error(new RuntimeException("no member")));
+        when(client.getUserById(Snowflake.of("1001"))).thenReturn(Mono.just(user));
+        when(user.getGlobalName()).thenReturn(Optional.of("Global Name"));
+        when(user.getAvatarUrl()).thenReturn(null);
+
+        List<RowProfile> rows = service.resolveGridProfiles(poll, Optional.of(Snowflake.of("2001")), client).block();
+
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst().label()).isEqualTo("Global Name");
+        assertThat(rows.getFirst().avatarBytes()).isNull();
+    }
+
+    @Test
+    void resolveGridProfiles_whenUserHasNoGlobalName_labelsWithTheUsername() {
+        Poll poll = pollWithVoters("poll-username", "1001");
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        User user = mock(User.class);
+        when(client.getUserById(Snowflake.of("1001"))).thenReturn(Mono.just(user));
+        when(user.getGlobalName()).thenReturn(Optional.empty());
+        when(user.getUsername()).thenReturn("plainuser");
+        when(user.getAvatarUrl()).thenReturn("");
+
+        List<RowProfile> rows = service.resolveGridProfiles(poll, Optional.empty(), client).block();
+
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst().label()).isEqualTo("plainuser");
+    }
+
+    @Test
+    void resolveGridProfiles_whenUserLookupAlsoFails_fallsBackToTheRawUserId() {
+        Poll poll = pollWithVoters("poll-id-fallback", "1001");
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        when(client.getUserById(Snowflake.of("1001"))).thenReturn(Mono.error(new RuntimeException("no user")));
+
+        List<RowProfile> rows = service.resolveGridProfiles(poll, Optional.empty(), client).block();
+
+        assertThat(rows).hasSize(1);
+        assertThat(rows.getFirst().userId()).isEqualTo("1001");
+        assertThat(rows.getFirst().label()).isEqualTo("1001");
+        assertThat(rows.getFirst().avatarBytes()).isNull();
+    }
+
+    @Test
+    void resolveGridProfiles_whenSeveralVoters_emitsOneRowPerVoterInSortedOrder() {
+        Poll poll = pollWithVoters("poll-many", "1003", "1001", "1002");
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        for (String userId : List.of("1001", "1002", "1003")) {
+            when(client.getUserById(Snowflake.of(userId))).thenReturn(Mono.error(new RuntimeException("no user")));
+        }
+
+        List<RowProfile> rows = service.resolveGridProfiles(poll, Optional.empty(), client).block();
+
+        assertThat(rows).extracting(RowProfile::userId).containsExactly("1001", "1002", "1003");
+    }
+
+    @Test
+    void resolveGridProfiles_whenPollHasNoVoters_resolvesToAnEmptyRowList() {
+        Poll poll = new Poll("poll-empty", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+
+        assertThat(service.resolveGridProfiles(poll, Optional.empty(), client).block()).isEmpty();
+    }
+
+    private static Poll pollWithVoters(String pollId, String... userIds) {
+        Poll poll = new Poll(pollId, "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+        for (String userId : userIds) {
+            poll.getSelections().get("2026-04-19").add(userId);
+        }
+        return poll;
     }
 
     @Test

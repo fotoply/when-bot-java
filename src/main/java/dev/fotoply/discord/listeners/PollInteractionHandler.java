@@ -28,7 +28,7 @@ public class PollInteractionHandler {
         this.pollUpdateBatchService = pollUpdateBatchService;
     }
 
-    public @NonNull Mono<@NonNull Void> handleButton(@NonNull ButtonInteractionEvent event) {
+    public @NonNull Mono<Void> handleButton(@NonNull ButtonInteractionEvent event) {
         String customId = event.getCustomId();
         if (customId.startsWith(InteractionIds.TOGGLE_PREFIX)) {
             return onToggle(event, customId);
@@ -45,7 +45,7 @@ public class PollInteractionHandler {
         return Mono.empty();
     }
 
-    public @NonNull Mono<@NonNull Void> handleMessageContext(@NonNull MessageInteractionEvent event) {
+    public @NonNull Mono<Void> handleMessageContext(@NonNull MessageInteractionEvent event) {
         if (!"Reopen poll".equals(event.getCommandName())) {
             return Mono.empty();
         }
@@ -56,7 +56,7 @@ public class PollInteractionHandler {
                 .flatMap(perms -> handleMessageContextForPermissions(event, perms));
     }
 
-    private @NonNull Mono<@NonNull Void> onToggle(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
+    private @NonNull Mono<Void> onToggle(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
         String[] parts = customId.split(":", 4);
         if (parts.length != 4) {
             return event.reply()
@@ -84,7 +84,7 @@ public class PollInteractionHandler {
         return event.deferEdit();
     }
 
-    private @NonNull Mono<@NonNull Void> onToggleAll(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
+    private @NonNull Mono<Void> onToggleAll(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
         String pollId = customId.substring(InteractionIds.TOGGLE_ALL_PREFIX.length());
         String userId = event.getInteraction().getUser().getId().asString();
 
@@ -104,7 +104,7 @@ public class PollInteractionHandler {
         return event.deferEdit();
     }
 
-    private @NonNull Mono<@NonNull Void> onView(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
+    private @NonNull Mono<Void> onView(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
         String pollId = customId.substring(InteractionIds.VIEW_PREFIX.length());
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null || poll.isClosed()) {
@@ -126,7 +126,7 @@ public class PollInteractionHandler {
                 .then(pollUpdateBatchService.flushNow(pollId));
     }
 
-    private @NonNull Mono<@NonNull Void> onClose(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
+    private @NonNull Mono<Void> onClose(@NonNull ButtonInteractionEvent event, @NonNull String customId) {
         String pollId = customId.substring(InteractionIds.CLOSE_PREFIX.length());
         Poll poll = pollService.findPoll(pollId).orElse(null);
         if (poll == null) {
@@ -142,7 +142,7 @@ public class PollInteractionHandler {
                 .flatMap(perms -> handleCloseWithPermissions(event, poll, pollId, userId, perms));
     }
 
-    private @NonNull Mono<@NonNull Void> handleMessageContextForPermissions(@NonNull MessageInteractionEvent event,
+    private @NonNull Mono<Void> handleMessageContextForPermissions(@NonNull MessageInteractionEvent event,
                                                                             @NonNull PermissionSet perms) {
         if (!permissionService.isAdmin(perms)) {
             return event.reply()
@@ -178,7 +178,7 @@ public class PollInteractionHandler {
                         .withContent("Poll reopened."));
     }
 
-    private @NonNull Mono<@NonNull Void> handleCloseWithPermissions(@NonNull ButtonInteractionEvent event,
+    private @NonNull Mono<Void> handleCloseWithPermissions(@NonNull ButtonInteractionEvent event,
                                                                      @NonNull Poll poll,
                                                                      @NonNull String pollId,
                                                                      @NonNull String userId,

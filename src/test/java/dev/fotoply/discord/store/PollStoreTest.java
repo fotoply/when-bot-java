@@ -604,4 +604,200 @@ class PollStoreTest {
             assertThat(store.allPolls()).hasSize(30);
         }
     }
+
+    // ---------------------------------------------------------------- list hydration
+
+    @Test
+    void pollLoad_openPolls_whenSeveralPollsStored_hydratesDatesVotesAndPerPollMetadata() throws Exception {
+        Path db = tempDir.resolve("open-polls-hydration.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll grid = store.createPoll("channel-grid", "creator", List.of("2026-04-19", "2026-04-20"), Set.of("r1"));
+            Poll list = store.createPoll("channel-list", "creator", List.of("2026-05-01"), null);
+
+            store.setViewMode(grid.getId(), Poll.ViewMode.GRID);
+            store.toggleVote(grid.getId(), "2026-04-19", "voter-1");
+            store.toggleVote(grid.getId(), "2026-04-19", "voter-2");
+            store.toggleVote(list.getId(), "2026-05-01", "voter-3");
+            // Set after voting: a vote resets this marker.
+            store.setReadyNotifiedAt(grid.getId(), 7777L);
+
+            Poll loadedGrid = byId(store.openPolls(), grid.getId());
+            Poll loadedList = byId(store.openPolls(), list.getId());
+
+            assertThat(loadedGrid.getViewMode()).isEqualTo(Poll.ViewMode.GRID);
+            assertThat(loadedGrid.getReadyNotifiedAt()).isEqualTo(7777L);
+            assertThat(loadedGrid.getDates()).contains("2026-04-19", "2026-04-20", Poll.NONE);
+            assertThat(loadedGrid.getSelections().get("2026-04-19")).containsExactlyInAnyOrder("voter-1", "voter-2");
+            assertThat(loadedGrid.getRoleIds()).containsExactly("r1");
+
+            // The second poll matters: loading two at once is what exercises the multi-id parameter binding.
+            assertThat(loadedList.getViewMode()).isEqualTo(Poll.ViewMode.LIST);
+            assertThat(loadedList.getReadyNotifiedAt()).isNull();
+            assertThat(loadedList.getDates()).contains("2026-05-01", Poll.NONE);
+            assertThat(loadedList.getSelections().get("2026-05-01")).containsExactly("voter-3");
+        }
+    }
+
+    // ---------------------------------------------------------------- ready-notification state
+
+    @Test
+    void readyNotification_setReadyNotifiedAt_whenClearedWithNull_persistsAsUnset() throws Exception {
+        Path db = tempDir.resolve("ready-clear.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            store.setReadyNotifiedAt(poll.getId(), 4242L);
+            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isEqualTo(4242L);
+
+            store.setReadyNotifiedAt(poll.getId(), null);
+
+            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isNull();
+        }
+    }
+
+    @Test
+    void readyNotification_toggleVote_whenVoteChanges_resetsTheReadyNotificationMarker() throws Exception {
+        Path db = tempDir.resolve("ready-reset-toggle-vote.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            store.setReadyNotifiedAt(poll.getId(), 4242L);
+
+            assertThat(store.toggleVote(poll.getId(), "2026-04-19", "u1")).isTrue();
+
+            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isNull();
+        }
+    }
+
+    @Test
+    void readyNotification_toggleAll_whenSelectionChanges_resetsTheReadyNotificationMarker() throws Exception {
+        Path db = tempDir.resolve("ready-reset-toggle-all.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20"), null);
+            store.setReadyNotifiedAt(poll.getId(), 4242L);
+
+            assertThat(store.toggleAll(poll.getId(), "u1")).isTrue();
+
+            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isNull();
+        }
+    }
+
+    // ---------------------------------------------------------------- vote guards
+
+    @Test
+    void voting_toggleVote_whenPollUnknown_returnsFalseWithoutTouchingAnything() throws Exception {
+        Path db = tempDir.resolve("toggle-unknown-poll.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            assertThat(store.toggleVote("no-such-poll", "2026-04-19", "u1")).isFalse();
+            assertThat(store.toggleAll("no-such-poll", "u1")).isFalse();
+        }
+    }
+
+    /**
+     * Legacy databases can hold votes for dates that were never in poll_dates. A date is "known" if
+     * either table mentions it, so those stranded votes stay removable instead of being stuck forever.
+     */
+    @Test
+    void voting_toggleVote_whenDateOnlyExistsAsAnOrphanVote_stillLetsTheVoterWithdraw() throws Exception {
+        Path db = tempDir.resolve("orphan-vote-date.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+        }
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + pollId + "', 'orphan-date', 'u2')");
+        }
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            assertThat(store.findById(pollId).orElseThrow().getSelections().get("orphan-date")).contains("u2");
+
+            assertThat(store.toggleVote(pollId, "orphan-date", "u2")).isTrue();
+            assertThat(store.findById(pollId).orElseThrow().getSelections()).doesNotContainKey("orphan-date");
+
+            assertThat(store.toggleVote(pollId, "never-mentioned-date", "u1")).isFalse();
+        }
+    }
+
+    @Test
+    void pollLoad_openPolls_whenVoteRefersToAnUnlistedDate_stillSurfacesThatVote() throws Exception {
+        Path db = tempDir.resolve("orphan-vote-listing.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+        }
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + pollId + "', 'orphan-date', 'u2')");
+        }
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll loaded = byId(store.openPolls(), pollId);
+
+            assertThat(loaded.getSelections()).containsKey("orphan-date");
+            assertThat(loaded.getSelections().get("orphan-date")).containsExactly("u2");
+        }
+    }
+
+    // ---------------------------------------------------------------- transactions
+
+    @Test
+    void transaction_inTransaction_whenOperationThrows_rollsBackEverythingItHadAlreadyWritten() throws Exception {
+        Path db = tempDir.resolve("rollback.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+
+            try {
+                store.inTransaction(() -> {
+                    store.setReadyNotifiedAt(poll.getId(), 4242L);
+                    store.setMessageAndChannel(poll.getId(), "channel-2", "message-1");
+                    throw new IllegalStateException("boom");
+                });
+                throw new AssertionError("inTransaction should propagate the failure");
+            } catch (IllegalStateException expected) {
+                assertThat(expected).hasMessage("boom");
+            }
+
+            Poll reloaded = store.findById(poll.getId()).orElseThrow();
+            assertThat(reloaded.getReadyNotifiedAt()).isNull();
+            assertThat(reloaded.getMessageId()).isNull();
+            assertThat(reloaded.getChannelId()).isEqualTo("channel");
+        }
+    }
+
+    @Test
+    void transaction_inTransaction_whenOperationSucceeds_persistsEveryWrite() throws Exception {
+        Path db = tempDir.resolve("commit.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+
+            store.inTransaction(() -> {
+                store.setReadyNotifiedAt(pollId, 4242L);
+                store.setMessageAndChannel(pollId, "channel-2", "message-1");
+            });
+        }
+
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = reloaded.findById(pollId).orElseThrow();
+            assertThat(poll.getReadyNotifiedAt()).isEqualTo(4242L);
+            assertThat(poll.getMessageId()).isEqualTo("message-1");
+        }
+    }
+
+    private static Poll byId(List<Poll> polls, String pollId) {
+        return polls.stream()
+                .filter(poll -> poll.getId().equals(pollId))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("poll " + pollId + " missing from " + polls.size() + " loaded polls"));
+    }
 }

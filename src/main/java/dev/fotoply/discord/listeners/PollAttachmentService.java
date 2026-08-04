@@ -62,7 +62,7 @@ public class PollAttachmentService {
         return out.toString();
     }
 
-    public @NonNull Mono<@NonNull Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+    public @NonNull Mono<Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
         if (poll.getViewMode() != Poll.ViewMode.GRID && !poll.isClosed()) {
             return Mono.just(Optional.empty());
         }
@@ -75,15 +75,15 @@ public class PollAttachmentService {
                 });
     }
 
-    private @NonNull Mono<@NonNull List<GridImageRenderer.RowProfile>> resolveGridProfiles(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+    @NonNull Mono<List<GridImageRenderer.RowProfile>> resolveGridProfiles(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
         List<String> userIds = poll.voters().stream().sorted().toList();
         return Flux.fromIterable(userIds)
                 .flatMapSequential(userId -> resolveGridProfile(userId, guildId, client), 4)
                 .collectList();
     }
 
-    private @NonNull Mono<@NonNull RowProfile> resolveGridProfile(String userId, Optional<Snowflake> guildId, GatewayDiscordClient client) {
-        Mono<@NonNull Member> memberMono = guildId
+    private @NonNull Mono<RowProfile> resolveGridProfile(String userId, Optional<Snowflake> guildId, GatewayDiscordClient client) {
+        Mono<Member> memberMono = guildId
                 .map(id -> client.getGuildById(id)
                         .flatMap(guild -> guild.getMemberById(Snowflake.of(userId)))
                         .onErrorResume(error -> {
@@ -113,7 +113,7 @@ public class PollAttachmentService {
                 .switchIfEmpty(Mono.just(new GridImageRenderer.RowProfile(userId, userId, null)));
     }
 
-    private @NonNull Mono<@NonNull Optional<byte[]>> fetchAvatarBytes(String avatarUrl) {
+    @NonNull Mono<Optional<byte[]>> fetchAvatarBytes(String avatarUrl) {
         if (avatarUrl == null || avatarUrl.isBlank()) {
             return Mono.just(Optional.empty());
         }

@@ -23,6 +23,7 @@ import reactor.core.publisher.Operators;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -30,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -432,6 +434,187 @@ class ReminderServiceFlowTest {
 
         assertThat(chunks).hasSizeGreaterThan(1);
         assertThat(chunks).allMatch(chunk -> chunk.length() <= 6);
+    }
+
+    /**
+     * "<@1> <@2>" is exactly 9 characters, so 9 is the last budget that still fits both mentions in one
+     * message. The separating space has to be part of the budget arithmetic for that to hold.
+     */
+    @Test
+    void splitMentions_whenChunkFitsExactly_keepsMentionsTogetherInOneChunk() {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+
+        List<String> chunks = service.splitMentions(orderedIds("1", "2"), 9);
+
+        assertThat(chunks).containsExactly("<@1> <@2>");
+    }
+
+    @Test
+    void splitMentions_whenChunkIsOneCharacterTooSmall_splitsBeforeTheOverflowingMention() {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+
+        List<String> chunks = service.splitMentions(orderedIds("1", "2"), 8);
+
+        assertThat(chunks).containsExactly("<@1>", "<@2>");
+    }
+
+    @Test
+    void splitMentions_whenSingleMentionExceedsBudget_stillEmitsItRatherThanDroppingTheUser() {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+
+        assertThat(service.splitMentions(orderedIds("1"), 1)).containsExactly("<@1>");
+    }
+
+    @Test
+    void splitMentions_whenNoUsers_returnsNoChunks() {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+
+        assertThat(service.splitMentions(orderedIds(), 100)).isEmpty();
+    }
+
+    /**
+     * The mention budget has to leave room for the prefix that gets prepended to every chunk, otherwise
+     * a full chunk plus prefix would overflow Discord's 2000 character message limit.
+     */
+    @Test
+    void sendMentionMessages_whenSplitting_budgetsMentionsAgainstTheRemainingMessageLimit() {
+        Poll poll = new Poll("poll-budget", "1401", "creator", List.of("2026-04-19"), null, 0L);
+        poll.setMessageId("9001");
+        GuildMessageChannel channel = mock(GuildMessageChannel.class, RETURNS_DEEP_STUBS);
+        AtomicInteger observedMaxLen = new AtomicInteger();
+
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class)) {
+            @Override
+            protected List<String> splitMentions(Set<String> users, int maxLen) {
+                observedMaxLen.set(maxLen);
+                return List.of();
+            }
+        };
+
+        assertThat(service.sendMentionMessages(channel, poll, Set.of("u1")).block()).isNull();
+
+        String prefix = "Reminder: please respond to the poll above\n";
+        assertThat(observedMaxLen.get()).isEqualTo(2000 - prefix.length());
+    }
+
+    private static LinkedHashSet<String> orderedIds(String... ids) {
+        return new LinkedHashSet<>(List.of(ids));
+    }
+
+    // ------------------------------------------------------------- config reading
+
+    @Test
+    void reminderConfig_whenChannelConfigured_readsEveryFieldFromTheStore() {
+        PollStore pollStore = mock(PollStore.class);
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_ENABLED, "false");
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_INTERVAL_HOURS, "12");
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_START_TIME, "  08:00  ");
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_LAST_SENT, "1234567");
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_LAST_SLOT, "slot-a");
+
+        ReminderService.ReminderConfig config = configFor(pollStore);
+
+        assertThat(config.guildId()).isEqualTo("guild-1");
+        assertThat(config.enabled()).isFalse();
+        assertThat(config.intervalHours()).isEqualTo(12);
+        assertThat(config.startTime()).isEqualTo("08:00");
+        assertThat(config.lastSentEpochMs()).isEqualTo(1234567L);
+        assertThat(config.lastSlot()).isEqualTo("slot-a");
+    }
+
+    @Test
+    void reminderConfig_whenChannelUnconfigured_fallsBackToDailyRemindersWithNoAnchor() {
+        PollStore pollStore = mock(PollStore.class);
+        when(pollStore.getChannelConfig(ArgumentMatchers.anyString(), ArgumentMatchers.anyString(), ArgumentMatchers.anyString()))
+                .thenReturn(Optional.empty());
+
+        ReminderService.ReminderConfig config = configFor(pollStore);
+
+        assertThat(config.enabled()).isTrue();
+        assertThat(config.intervalHours()).isEqualTo(24);
+        assertThat(config.startTime()).isNull();
+        assertThat(config.lastSentEpochMs()).isNull();
+        assertThat(config.lastSlot()).isNull();
+    }
+
+    @Test
+    void reminderConfig_whenStoredNumbersAreGarbage_fallsBackInsteadOfFailingTheSweep() {
+        PollStore pollStore = mock(PollStore.class);
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_INTERVAL_HOURS, "not-a-number");
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_LAST_SENT, "not-a-number");
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_START_TIME, "   ");
+
+        ReminderService.ReminderConfig config = configFor(pollStore);
+
+        assertThat(config.intervalHours()).isEqualTo(24);
+        assertThat(config.lastSentEpochMs()).isNull();
+        assertThat(config.startTime()).isNull();
+    }
+
+    @Test
+    void reminderConfig_whenIntervalBelowOne_isClampedToASingleHour() {
+        PollStore pollStore = mock(PollStore.class);
+        stubConfig(pollStore, ChannelConfigKeys.REMINDERS_INTERVAL_HOURS, "0");
+
+        assertThat(configFor(pollStore).intervalHours()).isEqualTo(1);
+    }
+
+    @Test
+    void currentSlot_whenGivenAConfig_usesItsIntervalAndAnchor() {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class));
+        ReminderService.ReminderConfig config =
+                new ReminderService.ReminderConfig("guild-1", true, 6, "06:00", null, null);
+        Instant anchor = Instant.parse("2026-04-17T06:00:00Z");
+
+        assertThat(service.currentSlot(config, Instant.parse("2026-04-17T06:30:00Z")))
+                .isEqualTo(Long.toString(anchor.toEpochMilli()));
+        assertThat(service.currentSlot(config, Instant.parse("2026-04-17T07:30:00Z"))).isNull();
+    }
+
+    /**
+     * Each subscription must re-read channel config; the snapshot map is an intra-sweep cache, not a
+     * cache that may outlive the sweep, or a config change would never take effect.
+     */
+    @Test
+    void sendReminders_whenResubscribedAfterConfigChange_readsTheNewConfigRatherThanTheOldSnapshot() {
+        Poll poll = new Poll("poll-resub", "1501", "creator", List.of("2026-04-19"), null, 0L);
+        PollStore pollStore = mock(PollStore.class);
+        when(pollStore.openPolls()).thenReturn(List.of(poll));
+
+        List<String> observedGuildIds = new ArrayList<>();
+        AtomicInteger sweep = new AtomicInteger();
+
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), pollStore) {
+            @Override
+            protected Mono<ReminderConfig> reminderConfig(String channelId) {
+                return Mono.just(new ReminderConfig("guild-" + sweep.incrementAndGet(), false, 24, null, null, null));
+            }
+
+            @Override
+            protected Mono<Integer> processPollReminder(Poll ignored, boolean force, Mono<ReminderConfig> config) {
+                return config.doOnNext(value -> observedGuildIds.add(value.guildId())).thenReturn(0);
+            }
+        };
+
+        Mono<Integer> sweepMono = service.sendReminders(false, null);
+        sweepMono.block();
+        sweepMono.block();
+
+        assertThat(observedGuildIds).containsExactly("guild-1", "guild-2");
+    }
+
+    private static void stubConfig(PollStore pollStore, String key, String value) {
+        when(pollStore.getChannelConfig("guild-1", "channel-1", key)).thenReturn(Optional.of(value));
+    }
+
+    private static ReminderService.ReminderConfig configFor(PollStore pollStore) {
+        ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), pollStore) {
+            @Override
+            protected Mono<String> guildIdForChannel(String channelId) {
+                return Mono.just("guild-1");
+            }
+        };
+        return service.reminderConfig("channel-1").block();
     }
 
     @Test

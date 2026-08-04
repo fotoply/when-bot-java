@@ -537,7 +537,7 @@ public class PollStore implements AutoCloseable {
         return selectedRealDates == totalRealDates;
     }
 
-    private void inTransaction(SqlOperation operation) throws Exception {
+    void inTransaction(SqlOperation operation) throws Exception {
         boolean previousAutoCommit = connection.getAutoCommit();
         if (previousAutoCommit) {
             connection.setAutoCommit(false);
@@ -586,7 +586,7 @@ public class PollStore implements AutoCloseable {
     }
 
     @FunctionalInterface
-    private interface SqlOperation {
+    interface SqlOperation {
         void run() throws Exception;
     }
 
