@@ -7,11 +7,14 @@ person marks the days they're available. The poll message keeps itself up to
 date as votes come in, shows who hasn't answered yet, and can nudge people with
 reminders until everyone has responded.
 
+**Note:** Agentic coding tools (AI / LLMs) were heavily used when creating this, as an exploration into agentic coding.
+I have reviewed all the code myself as a professional developer.
+
 ## Commands
 
-| Command | What it does |
-| --- | --- |
-| `/when` | Create a new availability poll for a range of dates |
+| Command   | What it does                                                   |
+|-----------|----------------------------------------------------------------|
+| `/when`   | Create a new availability poll for a range of dates            |
 | `/config` | Channel settings: default role, reminders, ready notifications |
 
 Most commands except `/when` are are limited to people with the `Administrate` permission.
@@ -40,3 +43,4 @@ java -jar build/libs/when-bot.jar
 ```
 
 Polls are stored in `data/when.db`, which is created automatically on first run.
+
