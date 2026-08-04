@@ -42,7 +42,7 @@ class ConfigServiceTest {
     }
 
     @Test
-    void remindersSummary_whenIntervalMalformedOrZero_clampsOrFallsBack() {
+    void remindersSummary_whenIntervalIsZero_clampsToOneHour() {
         when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_ENABLED)).thenReturn(Optional.of("false"));
         when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_INTERVAL_HOURS)).thenReturn(Optional.of("0"));
         when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.REMINDERS_START_TIME)).thenReturn(Optional.of("08:00"));
@@ -150,7 +150,7 @@ class ConfigServiceTest {
     }
 
     @Test
-    void setReady_whenDelayIsNullButParseable_returnsValidationError() {
+    void setReady_whenDelayIsBlank_returnsValidationError() {
         String error = configService.setReady(GUILD_ID, CHANNEL_ID, null, "", true);
 
         assertThat(error).isEqualTo("Invalid delay. Use number (minutes) or units like 30s, 5m, 1h, 1d.");

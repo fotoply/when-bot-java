@@ -14,17 +14,25 @@ import discord4j.core.event.domain.interaction.SelectMenuInteractionEvent;
 import discord4j.core.object.command.ApplicationCommandInteractionOption;
 import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
 import discord4j.core.object.entity.channel.MessageChannel;
+import discord4j.core.spec.InteractionApplicationCommandCallbackReplyMono;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.ArgumentCaptor;
+import org.reactivestreams.Subscriber;
+import reactor.core.CoreSubscriber;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Operators;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -94,7 +102,7 @@ class SlashCommandListenerTest {
         when(event.getCommandName()).thenReturn("poll");
         when(event.getOptions()).thenReturn(List.of());
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         verify(event.reply().withEphemeral(true)).withContent("Missing subcommand");
     }
@@ -108,7 +116,7 @@ class SlashCommandListenerTest {
         when(sub.getName()).thenReturn("list");
         when(pollStore.openPolls()).thenReturn(List.of());
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         verify(event.reply().withEphemeral(true)).withContent("No open polls.");
     }
@@ -125,7 +133,7 @@ class SlashCommandListenerTest {
         when(sub.getName()).thenReturn("list");
         when(pollStore.openPolls()).thenReturn(List.of(newest, older));
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         verify(event.reply().withEphemeral(true)).withContent("Open polls:\n- #poll-new in <#channel-2>\n- #poll-old in <#channel-1>\n");
     }
@@ -145,7 +153,7 @@ class SlashCommandListenerTest {
         when(sub.getName()).thenReturn("list");
         when(pollStore.openPolls()).thenReturn(open);
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         ArgumentCaptor<String> content = ArgumentCaptor.forClass(String.class);
         verify(event.reply().withEphemeral(true)).withContent(content.capture());
@@ -168,7 +176,7 @@ class SlashCommandListenerTest {
         when(idValue.asString()).thenReturn("missing-id");
         when(pollStore.findById("missing-id")).thenReturn(Optional.empty());
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         verify(event.reply().withEphemeral(true)).withContent("Unknown poll id");
     }
@@ -190,7 +198,7 @@ class SlashCommandListenerTest {
         when(pollStore.findById("poll-1")).thenReturn(Optional.of(poll));
         when(event.getInteraction().getUser().getId().asString()).thenReturn("different-user");
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         verify(event.reply().withEphemeral(true)).withContent("Only the poll creator can repost.");
     }
@@ -213,11 +221,12 @@ class SlashCommandListenerTest {
         when(idValue.asString()).thenReturn("poll-2");
         when(sub.getOption("channel")).thenReturn(Optional.of(channelOption));
         when(channelOption.getValue()).thenReturn(Optional.of(channelValue));
-        when(channelValue.asChannel().ofType(MessageChannel.class)).thenReturn(reactor.core.publisher.Mono.empty());
+        when(channelValue.asChannel().ofType(MessageChannel.class)).thenReturn(Mono.empty());
         when(pollStore.findById("poll-2")).thenReturn(Optional.of(poll));
         when(event.getInteraction().getUser().getId().asString()).thenReturn("creator-1");
+        completeRepliesOf(event);
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         verify(event.reply().withEphemeral(true)).withContent("Destination must be a text-sendable channel.");
     }
@@ -231,7 +240,7 @@ class SlashCommandListenerTest {
         when(event.getOptions()).thenReturn(List.of(sub));
         when(sub.getName()).thenReturn("unknown-sub");
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         verify(event.reply().withEphemeral(true)).withContent("Unknown poll subcommand");
     }
@@ -243,7 +252,7 @@ class SlashCommandListenerTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn("u-when");
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of("777")));
 
-        listener.handleSlash(event);
+        listener.handleSlash(event).block();
 
         SessionStore.Session session = sessionStore.get("u-when");
         verify(event.reply()).withEphemeral(true);
@@ -271,7 +280,7 @@ class SlashCommandListenerTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn("user-nav");
         when(event.getValues()).thenReturn(List.of(InteractionIds.NAV_FIRST_NEXT));
 
-        listener.handleSelect(event);
+        listener.handleSelect(event).block();
 
         SessionStore.Session session = sessionStore.get("user-nav");
         assertThat(session).isNotNull();
@@ -286,7 +295,7 @@ class SlashCommandListenerTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn("user-invalid");
         when(event.getValues()).thenReturn(List.of("not-a-date"));
 
-        listener.handleSelect(event);
+        listener.handleSelect(event).block();
 
         verify(event.reply().withEphemeral(true)).withContent("Invalid first date.");
     }
@@ -404,6 +413,34 @@ class SlashCommandListenerTest {
                 reminderService,
                 readyNotificationService
         );
+    }
+
+    /**
+     * A deep-stubbed reply mono never signals, so any production path that <em>composes</em> it
+     * (rather than returning it directly) hangs on {@code block()}. Make the reply behave like a
+     * real empty {@code Mono<Void>} so subscribing actually terminates and the assertions below
+     * mean "the reply was sent", not merely "the reply was built".
+     */
+    private static void completeRepliesOf(ChatInputInteractionEvent event) {
+        InteractionApplicationCommandCallbackReplyMono reply = event.reply().withEphemeral(true);
+        when(reply.withContent(anyString())).thenReturn(reply);
+        completeEmpty(reply);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void completeEmpty(Mono<Void> mono) {
+        doAnswer(invocation -> {
+            Subscriber<? super Void> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onComplete();
+            return null;
+        }).when(mono).subscribe(any(CoreSubscriber.class));
+        doAnswer(invocation -> {
+            Subscriber<? super Void> subscriber = invocation.getArgument(0);
+            subscriber.onSubscribe(Operators.emptySubscription());
+            subscriber.onComplete();
+            return null;
+        }).when(mono).subscribe(any(Subscriber.class));
     }
 }
 

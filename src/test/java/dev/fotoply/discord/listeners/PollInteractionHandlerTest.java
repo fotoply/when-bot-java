@@ -42,6 +42,21 @@ class PollInteractionHandlerTest {
     }
 
     @Test
+    void buttonToggle_whenThreeRapidVoteTogglesForSamePoll_schedulesRefreshForEachToggle() throws Exception {
+        when(pollService.toggleDateVote("poll-rapid", "2026-04-19", "user-1")).thenReturn(true);
+
+        for (int i = 0; i < 3; i++) {
+            ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+            when(event.getCustomId()).thenReturn(InteractionIds.TOGGLE_PREFIX + "poll-rapid:2026-04-19");
+            when(event.getInteraction().getUser().getId().asString()).thenReturn("user-1");
+            handler.handleButton(event).block();
+        }
+
+        verify(pollService, times(3)).toggleDateVote("poll-rapid", "2026-04-19", "user-1");
+        verify(pollUpdateBatchService, times(3)).scheduleRefresh("poll-rapid");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void buttonViewToggle_viewAction_whenOpenPoll_flushesImmediately() throws Exception {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class);

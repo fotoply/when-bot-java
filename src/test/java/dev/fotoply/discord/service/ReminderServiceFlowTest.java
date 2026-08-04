@@ -285,7 +285,7 @@ class ReminderServiceFlowTest {
     }
 
     @Test
-    void responseStatusForPoll_whenUnscopedGuildHasExtraMember_onlyChannelMembersAreEligible() {
+    void responseStatusForPoll_whenUnscopedAndEveryChannelMemberVoted_isFullyResponded() {
         Poll poll = new Poll("poll-1d0", "1001", "creator", List.of("2026-04-19"), null, 0L);
         poll.getSelections().get("2026-04-19").addAll(Set.of("9001", "9002", "9003", "9004", "9005"));
 
@@ -491,7 +491,7 @@ class ReminderServiceFlowTest {
     }
 
     @Test
-    void processPollReminder_whenNotDue_returnsZeroWithoutFurtherWork() {
+    void processPollReminder_whenRemindersDisabledForChannel_returnsZeroWithoutFurtherWork() {
         PollStore pollStore = mock(PollStore.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
         Poll poll = new Poll("poll-11", "1011", "creator", List.of("2026-04-19"), null, 0L);

@@ -1,14 +1,11 @@
 package dev.fotoply.discord.service;
 
-import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.listeners.PollAttachmentService;
-import dev.fotoply.discord.listeners.PollInteractionHandler;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
 import dev.fotoply.discord.store.SessionStore;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
-import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
 import discord4j.core.object.entity.Guild;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
@@ -33,15 +30,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -66,12 +65,22 @@ class PollUpdateBatchServiceTest {
     }
 
     private static PollUpdateBatchService newBatchUpdateService(PollService pollService, PollAttachmentService attachmentService, GatewayDiscordClient client, long delayMs) {
-        String previous = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
-        System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", String.valueOf(delayMs));
-        try {
+        return withBatchDelay(delayMs, () -> {
             ReminderService reminderService = mock(ReminderService.class);
             when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
             return new PollUpdateBatchService(pollService, attachmentService, reminderService, client);
+        });
+    }
+
+    /**
+     * The batch delay is read from the environment inside the constructor, so a subclass cannot take
+     * it as a parameter - it has to be in place while {@code super(...)} runs.
+     */
+    private static <T extends PollUpdateBatchService> T withBatchDelay(long delayMs, Supplier<T> constructor) {
+        String previous = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+        System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", String.valueOf(delayMs));
+        try {
+            return constructor.get();
         } finally {
             if (previous == null) {
                 System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
@@ -154,13 +163,12 @@ class PollUpdateBatchServiceTest {
         when(guild.getId()).thenReturn(Snowflake.of("3003"));
 
         AtomicInteger messageEditCount = new AtomicInteger(0);
-        service = new CountingPollUpdateBatchService(
+        service = withBatchDelay(120L, () -> new CountingPollUpdateBatchService(
                 pollService,
                 attachmentService,
                 client,
-                120L,
                 messageEditCount
-        );
+        ));
 
         service.scheduleRefresh("poll-1");
         service.scheduleRefresh("poll-1");
@@ -172,27 +180,6 @@ class PollUpdateBatchServiceTest {
         Thread.sleep(250L);
         verify(pollService, times(1)).recordPollActivity("poll-1");
         assertEquals(1, messageEditCount.get());
-    }
-
-    @Test
-    void handleButton_whenThreeRapidVoteTogglesForSamePoll_schedulesRefreshForEachToggle() throws Exception {
-        PollService pollService = mock(PollService.class);
-        PollUpdateBatchService batchService = mock(PollUpdateBatchService.class);
-        when(pollService.toggleDateVote("poll-rapid", "2026-04-19", "user-1")).thenReturn(true);
-
-        PollInteractionHandler handler = new PollInteractionHandler(pollService, new PermissionService(), batchService);
-        List<ButtonInteractionEvent> events = List.of(
-                toggleEvent(),
-                toggleEvent(),
-                toggleEvent()
-        );
-
-        for (ButtonInteractionEvent event : events) {
-            handler.handleButton(event);
-        }
-
-        verify(pollService, times(3)).toggleDateVote("poll-rapid", "2026-04-19", "user-1");
-        verify(batchService, times(3)).scheduleRefresh("poll-rapid");
     }
 
     @Test
@@ -442,6 +429,10 @@ class PollUpdateBatchServiceTest {
             service = newBatchUpdateService(pollService, attachmentService, client);
             service.scheduleRefresh("poll-env");
             service.cancel("poll-env");
+
+            // The fallback is the 750ms default, so the scheduled flush is still pending when we
+            // cancel it - an unparsed delay of 0 would have flushed immediately instead.
+            verify(pollService, never()).recordPollActivity("poll-env");
         } finally {
             if (previous == null) {
                 System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
@@ -504,8 +495,9 @@ class PollUpdateBatchServiceTest {
         // Clean shutdown
         service.stop();
 
-        // recordPollActivity should be called at least once (batched)
-        verify(pollService, atLeast(1)).recordPollActivity("poll-1");
+        // Batching is the whole point: three refreshes inside one window must collapse into a
+        // single flush. atLeast(1) would pass on three separate flushes, which is the bug.
+        verify(pollService, times(1)).recordPollActivity("poll-1");
     }
 
     @Test
@@ -539,8 +531,9 @@ class PollUpdateBatchServiceTest {
         service = newBatchUpdateService(pollService, attachmentService, client, 50L);
 
         // Canceling non-existent poll should be safe
-        service.cancel("non-existent-poll");
-        service.stop();
+        assertThatCode(() -> service.cancel("non-existent-poll")).doesNotThrowAnyException();
+        assertThatCode(service::stop).doesNotThrowAnyException();
+        verifyNoInteractions(pollService);
     }
 
 
@@ -551,7 +544,6 @@ class PollUpdateBatchServiceTest {
                 PollService pollService,
                 PollAttachmentService pollAttachmentService,
                 GatewayDiscordClient client,
-                long batchDelayMs,
                 AtomicInteger messageEditCount
         ) {
             super(pollService, pollAttachmentService, mock(ReminderService.class), client);
@@ -565,12 +557,6 @@ class PollUpdateBatchServiceTest {
         }
     }
 
-    private static ButtonInteractionEvent toggleEvent() {
-        ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(event.getCustomId()).thenReturn(InteractionIds.TOGGLE_PREFIX + "poll-rapid:2026-04-19");
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("user-1");
-        return event;
-    }
 }
 
 

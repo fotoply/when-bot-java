@@ -769,7 +769,7 @@ class FullFlowTest {
     }
 
     @Test
-    void remindCommand_whenSubcommandMissing_repliesWithExplicitError() {
+    void remindCommand_whenSubcommandMissing_repliesWithSameUnknownSubcommandError() {
         FlowRuntime runtime = createRuntime();
 
         ChatInputInteractionEvent remindMissingSub = remindEventWithoutSubcommand(PermissionSet.of(Permission.ADMINISTRATOR), "93404", "93405", "93406");

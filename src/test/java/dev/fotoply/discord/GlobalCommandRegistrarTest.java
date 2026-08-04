@@ -121,7 +121,8 @@ class GlobalCommandRegistrarTest {
 
         GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, "");
 
-        assertThrows(NullPointerException.class, registrar::refreshCommands);
+        NullPointerException failure = assertThrows(NullPointerException.class, registrar::refreshCommands);
+        assertEquals("Discord application id must not be null", failure.getMessage());
     }
 
     @Test
