@@ -162,6 +162,18 @@ class ConfigServiceTest {
     }
 
     @Test
+    void readySummary_whenDelayConfigured_reportsTheStoredValue() {
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_ENABLED)).thenReturn(Optional.of("true"));
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.READY_DELAY_MS)).thenReturn(Optional.of("45000"));
+
+        String summary = configService.readySummary(GUILD_ID, CHANNEL_ID);
+
+        assertThat(summary)
+                .contains("enabled: true")
+                .contains("delayMs: 45000");
+    }
+
+    @Test
     void setReady_whenDelayInvalid_returnsValidationError() {
         String error = configService.setReady(GUILD_ID, CHANNEL_ID, null, "0s", true);
 

@@ -766,7 +766,9 @@ class ReminderServiceFlowTest {
         Instant now = Instant.parse("2026-04-17T00:30:00Z");
         String slot = ReminderService.currentSlot(6, "06:00", now);
         assertThat(slot).isNotNull();
-        assertThat(Long.parseLong(slot)).isLessThan(now.toEpochMilli());
+        // "Before the anchor" means stepping back to the previous 6h slot, which is midnight - not
+        // merely to some earlier instant, which is all this used to check.
+        assertThat(Instant.ofEpochMilli(Long.parseLong(slot))).isEqualTo(Instant.parse("2026-04-17T00:00:00Z"));
     }
 
     @Test

@@ -239,6 +239,85 @@ class PollUpdateBatchServiceTest {
     }
 
     @Test
+    void stop_whileAFlushIsWedged_completesTheWaiterWithoutTheFlushEverFinishing() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+
+        CountDownLatch flushSubscribed = new CountDownLatch(1);
+
+        service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+            @Override
+            protected Mono<Void> flushPoll(String pollId) {
+                return Mono.<Void>never().doOnSubscribe(_ -> flushSubscribed.countDown());
+            }
+        };
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> waiter = executor.submit(() -> service.flushNow("poll-wedged").block(Duration.ofSeconds(5)));
+            assertThat(flushSubscribed.await(5, TimeUnit.SECONDS)).isTrue();
+
+            service.stop();
+
+            assertThatCode(() -> waiter.get(5, TimeUnit.SECONDS)).doesNotThrowAnyException();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void scheduleRefresh_withTheDefaultBatchDelay_doesNotFlushImmediately() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        AtomicInteger flushCount = new AtomicInteger();
+
+        String previous = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+        System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+        try {
+            service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+                @Override
+                protected Mono<Void> flushPoll(String pollId) {
+                    flushCount.incrementAndGet();
+                    return Mono.empty();
+                }
+            };
+
+            service.scheduleRefresh("poll-default-delay");
+
+            assertThat(flushCount.get()).isZero();
+        } finally {
+            if (previous != null) {
+                System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", previous);
+            }
+        }
+    }
+
+    @Test
+    void scheduleRefresh_whenTheConfiguredDelayIsNotANumber_stillBatchesInsteadOfFlushingAtOnce() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        AtomicInteger flushCount = new AtomicInteger();
+
+        service = withBatchDelay(0L, () -> {
+            System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "not-a-number");
+            return new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+                @Override
+                protected Mono<Void> flushPoll(String pollId) {
+                    flushCount.incrementAndGet();
+                    return Mono.empty();
+                }
+            };
+        });
+
+        service.scheduleRefresh("poll-bad-delay");
+
+        assertThat(flushCount.get()).isZero();
+    }
+
+    @Test
     void flushNow_whenPollExists_triggersReadyActivity() {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);

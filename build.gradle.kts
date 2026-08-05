@@ -60,7 +60,14 @@ tasks.bootJar {
 pitest {
     pitestVersion.set("1.25.9")
     junit5PluginVersion.set("1.2.3")
-    targetClasses.set(listOf("dev.fotoply.discord.*"))
+    // Narrow a run while iterating on survivors: -PpitClasses=...PollStore,...ReadyNotificationService
+    targetClasses.set(
+        (findProperty("pitClasses") as String?)
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: listOf("dev.fotoply.discord.*")
+    )
     targetTests.set(listOf("dev.fotoply.discord.*"))
     threads.set(Runtime.getRuntime().availableProcessors())
     outputFormats.set(listOf("HTML", "XML"))

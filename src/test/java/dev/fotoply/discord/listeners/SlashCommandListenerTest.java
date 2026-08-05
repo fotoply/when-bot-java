@@ -157,8 +157,18 @@ class SlashCommandListenerTest {
 
         ArgumentCaptor<String> content = ArgumentCaptor.forClass(String.class);
         verify(event.reply().withEphemeral(true)).withContent(content.capture());
-        assertThat(content.getValue().length()).isLessThanOrEqualTo(2000);
-        assertThat(content.getValue()).startsWith("Open polls:\n");
+        String rendered = content.getValue();
+        assertThat(rendered.length()).isLessThanOrEqualTo(2000);
+        assertThat(rendered).startsWith("Open polls:\n");
+
+        // The overflow notice has to account for every poll that was dropped, this one included.
+        long listed = rendered.lines().filter(line -> line.startsWith("- #")).count();
+        assertThat(listed).isBetween(1L, 79L);
+        assertThat(rendered).endsWith("... and %d more\n".formatted(80 - listed));
+
+        // ...and the list must run right up to the limit rather than bailing out early.
+        int nextLineLength = "- #pollid%06d in <#10000000000000%04d>\n".formatted(listed + 1, listed + 1).length();
+        assertThat(rendered.length() + nextLineLength).isGreaterThan(2000);
     }
 
     @Test

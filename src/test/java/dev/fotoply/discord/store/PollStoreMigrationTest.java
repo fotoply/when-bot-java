@@ -6,12 +6,16 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -114,6 +118,35 @@ class PollStoreMigrationTest {
         assertThat(columnExists(db, "polls", "view_mode")).isTrue();
     }
 
+    @Test
+    void dbMigration_constructor_whenSchemaAlreadyCurrent_attemptsNoColumnAlters() throws Exception {
+        Path db = tempDir.resolve("already-migrated.db");
+
+        try (PollStore ignored = new PollStore(new ObjectMapper(), db)) {
+            assertThat(columnExists(db, "polls", "view_mode")).isTrue();
+        }
+
+        List<String> executed = new ArrayList<>();
+        try (Connection real = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath())) {
+            // A Mockito spy cannot wrap a live SQLite statement - it copies the handle's fields and
+            // leaves the native pointer behind - so record through a plain JDK proxy instead.
+            Connection recording = recordingConnection(real, executed);
+
+            try (MockedStatic<DriverManager> drivers = Mockito.mockStatic(DriverManager.class)) {
+                drivers.when(() -> DriverManager.getConnection(anyString())).thenReturn(recording);
+
+                try (PollStore ignored = new PollStore(new ObjectMapper(), db)) {
+                    assertThat(executed).isNotEmpty();
+                }
+            }
+        }
+
+        assertThat(executed)
+                .withFailMessage("Reopening a current schema must not re-run migrations, but ran: %s",
+                        executed.stream().filter(sql -> sql.startsWith("ALTER TABLE")).toList())
+                .noneMatch(sql -> sql.startsWith("ALTER TABLE"));
+    }
+
     /** Shutdown runs from a {@code @PreDestroy}, where throwing would just noise up the logs. */
     @Test
     void dbShutdown_close_whenTheConnectionRefusesToClose_doesNotThrow() throws Exception {
@@ -130,6 +163,32 @@ class PollStoreMigrationTest {
 
                 assertThatCode(store::close).doesNotThrowAnyException();
             }
+        }
+    }
+
+    private static Connection recordingConnection(Connection delegate, List<String> executed) {
+        ClassLoader loader = PollStoreMigrationTest.class.getClassLoader();
+        return (Connection) Proxy.newProxyInstance(loader, new Class<?>[]{Connection.class}, (_, method, args) -> {
+            Object result = invoke(delegate, method, args);
+            if (!"createStatement".equals(method.getName())) {
+                return result;
+            }
+            Statement statement = (Statement) result;
+            return Proxy.newProxyInstance(loader, new Class<?>[]{Statement.class}, (_, call, callArgs) -> {
+                if ("execute".equals(call.getName()) && callArgs != null && callArgs.length > 0
+                        && callArgs[0] instanceof String sql) {
+                    executed.add(sql);
+                }
+                return invoke(statement, call, callArgs);
+            });
+        });
+    }
+
+    private static Object invoke(Object target, Method method, Object[] args) throws Throwable {
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException wrapped) {
+            throw wrapped.getCause();
         }
     }
 

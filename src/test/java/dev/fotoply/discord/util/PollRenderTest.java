@@ -123,6 +123,18 @@ class PollRenderTest {
     }
 
     @Test
+    void textRender_cutBeforeSplitToken_whenTheTokenSitsExactlyOnABoundary_stillDropsItWhole() {
+        // Token opens at index 0 - "no token found" is -1, not 0.
+        assertThat(PollRender.cutBeforeSplitToken("<@1>abc", 2)).isZero();
+
+        // Token closes exactly on the cut, so the cut would still split it.
+        assertThat(PollRender.cutBeforeSplitToken("<@1>abc", 3)).isZero();
+
+        // The nearest token opens after the cut and so is irrelevant; the cut stands.
+        assertThat(PollRender.cutBeforeSplitToken("abc<de>", 2)).isEqualTo(2);
+    }
+
+    @Test
     void textRender_cutBeforeSplitToken_whenNoMentionOpensBeforeTheCut_keepsTheCutWhereItIs() {
         assertThat(PollRender.cutBeforeSplitToken("Votes: <@111>", 5)).isEqualTo(5);
         assertThat(PollRender.cutBeforeSplitToken("plain text with no tokens", 10)).isEqualTo(10);
@@ -183,6 +195,63 @@ class PollRenderTest {
 
             assertThat(firstPass.length).isGreaterThan(0);
             assertThat(secondPass).isEqualTo(firstPass);
+        }
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenStreamRead_yieldsTheImageBytesThemselves() throws Exception {
+        Poll poll = new Poll("poll-stream-bytes", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        byte[] expected = GridImageRenderer.render(poll, List.of());
+        MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
+
+        try (InputStream stream = file.inputStream()) {
+            for (int i = 0; i < expected.length; i++) {
+                assertThat(stream.read()).as("byte %d", i).isEqualTo(expected[i] & 0xFF);
+            }
+            assertThat(stream.read()).isEqualTo(-1);
+        }
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenReadIntoAnOffsetBuffer_fillsOnlyTheRequestedWindow() throws Exception {
+        Poll poll = new Poll("poll-stream-bulk", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        byte[] expected = GridImageRenderer.render(poll, List.of());
+        MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
+
+        try (InputStream stream = file.inputStream()) {
+            int availableBefore = stream.available();
+            byte[] buffer = new byte[32];
+            int count = stream.read(buffer, 4, 16);
+
+            assertThat(count).isEqualTo(16);
+            assertThat(java.util.Arrays.copyOfRange(buffer, 4, 20))
+                    .isEqualTo(java.util.Arrays.copyOf(expected, 16));
+            assertThat(buffer[3]).as("nothing may be written before the offset").isZero();
+            assertThat(stream.available()).isEqualTo(availableBefore - 16);
+        }
+    }
+
+    @Test
+    void gridRender_buildGridImageFile_whenReadAsksForMoreThanRemains_returnsOnlyTheRemainder() throws Exception {
+        Poll poll = new Poll("poll-stream-tail", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        poll.setViewMode(Poll.ViewMode.GRID);
+
+        byte[] expected = GridImageRenderer.render(poll, List.of());
+        MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
+
+        try (InputStream stream = file.inputStream()) {
+            assertThat(stream.readNBytes(expected.length - 5)).hasSize(expected.length - 5);
+
+            byte[] tail = new byte[32];
+            int count = stream.read(tail, 0, 32);
+
+            assertThat(count).isEqualTo(5);
+            assertThat(java.util.Arrays.copyOf(tail, 5))
+                    .isEqualTo(java.util.Arrays.copyOfRange(expected, expected.length - 5, expected.length));
         }
     }
 
@@ -418,6 +487,22 @@ class PollRenderTest {
     }
 
     @Test
+    void components_buildComponents_whenButtonsExactlyFillTheirRows_addsNoEmptyRow() {
+        // 4 dates + "none" = 5 buttons: exactly one full row, then the controls in their own row.
+        List<String> dates = IntStream.range(0, 4)
+                .mapToObj(i -> java.time.LocalDate.of(2026, 4, 1).plusDays(i).toString())
+                .toList();
+        Poll poll = new Poll("poll-5-buttons", "channel1", "user1", dates, null, 0L);
+
+        List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
+
+        assertThat(rows).hasSize(2);
+        assertThat(rows.get(0).getChildren()).hasSize(5);
+        assertThat(rows.get(1).getChildren()).hasSize(3);
+        assertThat(rows).allSatisfy(row -> assertThat(row.getChildren()).isNotEmpty());
+    }
+
+    @Test
     void components_buildComponents_whenPollClosed_returnsNoComponents() {
         Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
         poll.setClosed(true);
@@ -530,6 +615,46 @@ class PollRenderTest {
         // Not exactly 2000: the cut backs off to the last whole mention rather than splitting one.
         assertThat(content.length()).isLessThanOrEqualTo(2000);
         assertThat(content).endsWith("...");
+        assertNoSplitMentions(content);
+    }
+
+    @Test
+    void listRender_buildContent_whenContentIsExactlyAtTheLimit_keepsTheFullView() {
+        Poll poll = new Poll("poll-exact-limit", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        for (int i = 1; i <= 44; i++) {
+            poll.getSelections().get("2026-04-19").add("10000000000000%04d".formatted(i));
+        }
+        // Sized so the full, mention-by-mention rendering comes to exactly 2000 characters.
+        poll.getSelections().get("2026-04-19").add("z".repeat(16));
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).hasSize(2000);
+        assertThat(content)
+                .as("at exactly the limit the full view still fits, so no vote-count summary appears")
+                .doesNotContain(" votes");
+        assertThat(content).doesNotContain("...");
+    }
+
+    @Test
+    void listRender_buildContent_whenTheHeaderEatsTheBudget_keepsAsManyDateRowsAsFitAndMarksTheRest() {
+        List<String> dates = new ArrayList<>();
+        for (int day = 1; day <= 20; day++) {
+            dates.add("2026-05-%02d".formatted(day));
+        }
+        Set<String> roles = new LinkedHashSet<>(snowflakes("90000000000000", 80));
+
+        Poll poll = new Poll("poll-date-budget", "channel1", "user1", dates, roles, 0L);
+        poll.getSelections().get(dates.getFirst()).addAll(snowflakes("10000000000000", 30));
+
+        String content = PollRender.buildContent(poll);
+
+        long keptDateRows = content.lines().filter(line -> line.startsWith("- ") || line.startsWith("⭐ ")).count();
+        assertThat(keptDateRows)
+                .as("the budget should be filled with whole date rows, no more and no fewer")
+                .isEqualTo(6);
+        assertThat(content).contains("... (truncated)");
+        assertThat(content.length()).isLessThanOrEqualTo(2000);
         assertNoSplitMentions(content);
     }
 

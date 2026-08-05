@@ -437,6 +437,136 @@ class ReadyNotificationServiceTest {
         assertThat(scheduledService.sendCalls()).isGreaterThan(0);
     }
 
+    @Test
+    void readyNotify_onPollActivity_whenNotificationsDisabledAfterScheduling_cancelsPendingSend() {
+        PollStore pollStore = mock(PollStore.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p-disable");
+        when(pollStore.findById("p-disable")).thenReturn(Optional.of(poll));
+
+        ConfigurableReadyNotificationService localService =
+                new ConfigurableReadyNotificationService(pollStore, reminderService, null, 60_000L);
+        service = localService;
+
+        localService.onPollActivity("p-disable").block();
+        assertThat(localService.hasPending("p-disable")).isTrue();
+
+        localService.setEnabled(false);
+        localService.onPollActivity("p-disable").block();
+
+        assertThat(localService.hasPending("p-disable")).isFalse();
+    }
+
+    @Test
+    void readyNotify_sendReadyIfStillValid_whenPollClosedAfterScheduling_cancelsPendingSend() {
+        PollStore pollStore = mock(PollStore.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p-closed-cancel");
+        when(pollStore.findById("p-closed-cancel")).thenReturn(Optional.of(poll));
+
+        ConfigurableReadyNotificationService localService =
+                new ConfigurableReadyNotificationService(pollStore, reminderService, null, 60_000L);
+        service = localService;
+
+        localService.onPollActivity("p-closed-cancel").block();
+        assertThat(localService.hasPending("p-closed-cancel")).isTrue();
+
+        poll.setClosed(true);
+        localService.sendReadyIfStillValid("p-closed-cancel").block();
+
+        assertThat(localService.hasPending("p-closed-cancel")).isFalse();
+    }
+
+    @Test
+    void readyNotify_sendReadyIfStillValid_whenNonResponderAppearsAfterScheduling_cancelsPendingSend() {
+        PollStore pollStore = mock(PollStore.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p-regress-cancel");
+        when(pollStore.findById("p-regress-cancel")).thenReturn(Optional.of(poll));
+
+        ConfigurableReadyNotificationService localService =
+                new ConfigurableReadyNotificationService(pollStore, reminderService, null, 60_000L);
+        service = localService;
+
+        localService.onPollActivity("p-regress-cancel").block();
+        assertThat(localService.hasPending("p-regress-cancel")).isTrue();
+
+        reminderService.setNonResponders(Set.of("u2"));
+        localService.sendReadyIfStillValid("p-regress-cancel").block();
+
+        assertThat(localService.hasPending("p-regress-cancel")).isFalse();
+    }
+
+    @Test
+    void readyNotify_sendReadyIfStillValid_whenNotificationSent_clearsPendingSend() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p-sent-cancel");
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        MessageCreateMono createMono = mock(MessageCreateMono.class);
+        when(pollStore.findById("p-sent-cancel")).thenReturn(Optional.of(poll));
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
+        when(channel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.then()).thenReturn(Mono.empty());
+
+        ConfigurableReadyNotificationService localService =
+                new ConfigurableReadyNotificationService(pollStore, reminderService, client, 60_000L);
+        service = localService;
+
+        localService.onPollActivity("p-sent-cancel").block();
+        assertThat(localService.hasPending("p-sent-cancel")).isTrue();
+
+        localService.sendReadyIfStillValid("p-sent-cancel").block();
+
+        verify(pollStore).setReadyNotifiedAt(eq("p-sent-cancel"), anyLong());
+        assertThat(localService.hasPending("p-sent-cancel")).isFalse();
+    }
+
+    @Test
+    void readyNotify_onPollActivity_whenRescheduledBeforeFiring_leavesOnlyTheLatestSendArmed() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p-resched");
+        when(pollStore.findById("p-resched")).thenReturn(Optional.of(poll));
+
+        CapturingReadyNotificationService scheduledService = new CapturingReadyNotificationService(
+                pollStore,
+                reminderService,
+                client,
+                Mono.empty(),
+                300L
+        );
+        service = scheduledService;
+
+        scheduledService.onPollActivity("p-resched").block();
+        scheduledService.onPollActivity("p-resched").block();
+        scheduledService.onPollActivity("p-resched").block();
+        Thread.sleep(900L);
+
+        assertThat(scheduledService.sendCalls()).isEqualTo(1);
+    }
+
+    /** Shutting the scheduler down cancels the timers; forgetting the map would leave the service claiming sends are still armed. */
+    @Test
+    void readyNotify_stop_whenSendsArePending_forgetsThem() {
+        PollStore pollStore = mock(PollStore.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = testPoll("p-stop");
+        when(pollStore.findById("p-stop")).thenReturn(Optional.of(poll));
+
+        ConfigurableReadyNotificationService localService =
+                new ConfigurableReadyNotificationService(pollStore, reminderService, null, 60_000L);
+
+        localService.onPollActivity("p-stop").block();
+        assertThat(localService.hasPending("p-stop")).isTrue();
+
+        localService.stop();
+
+        assertThat(localService.hasPending("p-stop")).isFalse();
+    }
+
     private static Poll testPoll(String pollId) {
         return new Poll(pollId, "1001", "creator", List.of("2026-04-17"), null, System.currentTimeMillis());
     }
@@ -490,21 +620,53 @@ class ReadyNotificationServiceTest {
         }
     }
 
+    private static final class ConfigurableReadyNotificationService extends ReadyNotificationService {
+        private final long delayMs;
+        private volatile boolean enabled = true;
+
+        private ConfigurableReadyNotificationService(PollStore pollStore,
+                                                     ReminderService reminderService,
+                                                     GatewayDiscordClient client,
+                                                     long delayMs) {
+            super(pollStore, reminderService, client);
+            this.delayMs = delayMs;
+        }
+
+        private void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        @Override
+        Mono<ReadyConfig> readyConfig(Poll poll) {
+            return Mono.just(new ReadyConfig(enabled, delayMs));
+        }
+    }
+
     private static final class CapturingReadyNotificationService extends ReadyNotificationService {
         private final AtomicInteger sendCalls = new AtomicInteger(0);
         private final Mono<Void> sendResult;
+        private final long delayMs;
 
         private CapturingReadyNotificationService(PollStore pollStore,
                                                   ReminderService reminderService,
                                                   GatewayDiscordClient client,
                                                   Mono<Void> sendResult) {
+            this(pollStore, reminderService, client, sendResult, 1L);
+        }
+
+        private CapturingReadyNotificationService(PollStore pollStore,
+                                                  ReminderService reminderService,
+                                                  GatewayDiscordClient client,
+                                                  Mono<Void> sendResult,
+                                                  long delayMs) {
             super(pollStore, reminderService, client);
             this.sendResult = sendResult;
+            this.delayMs = delayMs;
         }
 
         @Override
         Mono<ReadyConfig> readyConfig(Poll poll) {
-            return Mono.just(new ReadyConfig(true, 1L));
+            return Mono.just(new ReadyConfig(true, delayMs));
         }
 
         @Override

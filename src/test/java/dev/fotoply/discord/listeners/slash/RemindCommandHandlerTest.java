@@ -14,7 +14,9 @@ import reactor.core.publisher.Mono;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -46,7 +48,7 @@ class RemindCommandHandlerTest {
         when(event.getOptions()).thenReturn(List.of());
         when(permissionService.isAdmin(PermissionSet.none())).thenReturn(false);
 
-        handler.handle(event).subscribe();
+        subscribeExpectingNoError(handler.handle(event));
 
         verify(event.reply().withEphemeral(true)).withContent("Admin only command.");
     }
@@ -57,7 +59,7 @@ class RemindCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, List.of());
         when(permissionService.isAdmin(perms)).thenReturn(false);
 
-        handler.handle(event).subscribe();
+        subscribeExpectingNoError(handler.handle(event));
 
         verify(event.reply().withEphemeral(true)).withContent("Admin only command.");
     }
@@ -71,7 +73,7 @@ class RemindCommandHandlerTest {
         ChatInputInteractionEvent event = baseEvent(perms, List.of(subcommand));
         when(permissionService.isAdmin(perms)).thenReturn(true);
 
-        handler.handle(event).subscribe();
+        subscribeExpectingNoError(handler.handle(event));
 
         verify(event.reply().withEphemeral(true)).withContent("Unknown remind subcommand");
     }
@@ -86,10 +88,17 @@ class RemindCommandHandlerTest {
         when(permissionService.isAdmin(perms)).thenReturn(true);
         when(reminderService.sendReminders(true, "2")).thenReturn(Mono.just(3));
 
-        handler.handle(event).subscribe();
+        subscribeExpectingNoError(handler.handle(event));
 
         verify(reminderService).sendReminders(true, "2");
         verify(event).editReply("Reminder sweep completed. Poll batches reminded: 3");
+    }
+
+    private static void subscribeExpectingNoError(Mono<Void> result) {
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        result.subscribe(ignored -> {
+        }, error::set);
+        assertThat(error.get()).isNull();
     }
 
     private ChatInputInteractionEvent baseEvent(PermissionSet perms,

@@ -21,6 +21,7 @@ import reactor.core.publisher.Operators;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,7 +59,7 @@ class PollCommandHandlerTest {
         MessageChannel channel = targetChannel("5005");
         ChatInputInteractionEvent event = repostEvent(channel);
 
-        new PollCommandHandler(pollService, attachmentService, null).handle(event).subscribe();
+        subscribeExpectingNoError(new PollCommandHandler(pollService, attachmentService, null).handle(event));
 
         verify(pollService).linkPollMessage(POLL_ID, TARGET_CHANNEL_ID, "5005");
         verify(event.reply().withEphemeral(true)).withContent("Poll reposted.");
@@ -79,7 +80,7 @@ class PollCommandHandlerTest {
         MessageChannel channel = targetChannel("5006");
         ChatInputInteractionEvent event = repostEvent(channel);
 
-        new PollCommandHandler(pollService, attachmentService, reminderService).handle(event).subscribe();
+        subscribeExpectingNoError(new PollCommandHandler(pollService, attachmentService, reminderService).handle(event));
 
         verify(event.getClient(), never()).getChannelById(Snowflake.of(SOURCE_CHANNEL_ID));
         verify(pollService).linkPollMessage(POLL_ID, TARGET_CHANNEL_ID, "5006");
@@ -105,7 +106,7 @@ class PollCommandHandlerTest {
         when(event.getClient().getChannelById(Snowflake.of(SOURCE_CHANNEL_ID)).ofType(MessageChannel.class))
                 .thenReturn(Mono.error(new RuntimeException("message already gone")));
 
-        new PollCommandHandler(pollService, attachmentService, reminderService).handle(event).subscribe();
+        subscribeExpectingNoError(new PollCommandHandler(pollService, attachmentService, reminderService).handle(event));
 
         // The delete runs on its own subscription, so give it a moment to fail before asserting.
         verify(event.getClient(), timeout(1_000).atLeastOnce()).getChannelById(Snowflake.of(SOURCE_CHANNEL_ID));
@@ -208,5 +209,12 @@ class PollCommandHandlerTest {
             return Mono.from(mapper.apply(sent));
         });
         return createMono;
+    }
+
+    private static void subscribeExpectingNoError(Mono<Void> result) {
+        AtomicReference<Throwable> error = new AtomicReference<>();
+        result.subscribe(ignored -> {
+        }, error::set);
+        assertThat(error.get()).isNull();
     }
 }

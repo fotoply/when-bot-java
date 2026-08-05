@@ -185,7 +185,58 @@ class WhenSelectInteractionHandlerTest {
 
         verify(pollService).linkPollMessage("poll-no-reminders", "2302", "2303");
         verify(pollService).clearWhenSession("u5");
+        // A freshly posted poll has to register as activity, or its ready notification never arms.
+        verify(pollService).recordPollActivity("poll-no-reminders");
         verify(event).deleteReply();
+    }
+
+    @Test
+    void lastSelect_whenNoValueSelected_repliesThatNothingWasReceived() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        SessionStore.Session session = new SessionStore.Session();
+        session.setFirstDate("2026-04-20");
+        when(pollService.findWhenSession("u-novalue")).thenReturn(session);
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-novalue");
+        when(event.getValues()).thenReturn(List.of());
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, null).handleSelect(event).block();
+
+        verify(event.reply().withEphemeral(true)).withContent("No selection received.");
+    }
+
+    @Test
+    void firstSelect_whenManyDatesFollowTheChoice_offersAtMostTwentyLastDates() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        SessionStore.Session session = new SessionStore.Session();
+
+        List<String> upcoming = new java.util.ArrayList<>();
+        for (int day = 1; day <= 25; day++) {
+            upcoming.add(String.format("2026-05-%02d", day));
+        }
+
+        when(pollService.getOrCreateWhenSession("u-cap")).thenReturn(session);
+        when(pollService.isIsoDate("2026-05-01")).thenReturn(true);
+        when(pollService.listUpcomingUtcDates(90)).thenReturn(upcoming);
+        when(pollService.listUpcomingUtcDates(120)).thenReturn(upcoming);
+        when(pollService.formatDateLabel(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(pollService.buildFirstDateOptionsPage(anyList(), any(Integer.class), any()))
+                .thenReturn(List.of(SelectMenu.Option.of("first", "2026-05-01")));
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-cap");
+        when(event.getValues()).thenReturn(List.of("2026-05-01"));
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, null).handleSelect(event).block();
+
+        // Options run from the selected date, so the twentieth is the last one that may be offered.
+        verify(pollService).formatDateLabel("2026-05-20");
+        verify(pollService, never()).formatDateLabel("2026-05-21");
     }
 
     @Test
