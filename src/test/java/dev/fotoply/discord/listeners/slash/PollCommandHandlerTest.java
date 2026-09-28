@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners.slash;
 
+import dev.fotoply.discord.DeferredReplies;
 import dev.fotoply.discord.listeners.PollAttachmentService;
 import dev.fotoply.discord.service.PollService;
 import dev.fotoply.discord.service.ReminderService;
@@ -25,7 +26,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -62,7 +62,8 @@ class PollCommandHandlerTest {
         subscribeExpectingNoError(new PollCommandHandler(pollService, attachmentService, null).handle(event));
 
         verify(pollService).linkPollMessage(POLL_ID, TARGET_CHANNEL_ID, "5005");
-        verify(event.reply().withEphemeral(true)).withContent("Poll reposted.");
+        verify(event.deferReply()).withEphemeral(true);
+        verify(event).editReply("Poll reposted.");
     }
 
     /** An open poll that was never posted has nothing to clean up, so no delete may be attempted. */
@@ -111,15 +112,17 @@ class PollCommandHandlerTest {
         // The delete runs on its own subscription, so give it a moment to fail before asserting.
         verify(event.getClient(), timeout(1_000).atLeastOnce()).getChannelById(Snowflake.of(SOURCE_CHANNEL_ID));
         verify(pollService).linkPollMessage(POLL_ID, TARGET_CHANNEL_ID, "5007");
-        verify(event.reply().withEphemeral(true)).withContent("Poll reposted.");
+        verify(event.deferReply()).withEphemeral(true);
+        verify(event).editReply("Poll reposted.");
     }
 
     /**
      * The new message is already live at this point, so a store failure has to surface rather than
-     * be reported as a success the database does not agree with.
+     * be reported as a success the database does not agree with. The reply is already deferred, so
+     * the failure is the answer the user gets instead of a spinner that never resolves.
      */
     @Test
-    void repost_whenLinkingTheNewMessageFails_propagatesTheError() throws Exception {
+    void repost_whenLinkingTheNewMessageFails_reportsTheFailure() throws Exception {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         ReminderService reminderService = mock(ReminderService.class);
@@ -136,10 +139,10 @@ class PollCommandHandlerTest {
 
         PollCommandHandler handler = new PollCommandHandler(pollService, attachmentService, reminderService);
 
-        assertThatThrownBy(() -> handler.handle(event).block())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessage("database is locked");
-        verify(event.reply().withEphemeral(true), never()).withContent("Poll reposted.");
+        handler.handle(event).block();
+
+        verify(event).editReply("Failed to repost poll.");
+        verify(event, never()).editReply("Poll reposted.");
     }
 
     @Test
@@ -182,6 +185,7 @@ class PollCommandHandlerTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn(CREATOR_ID);
         when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
         when(event.getInteraction().getChannel().ofType(MessageChannel.class)).thenReturn(Mono.just(channel));
+        DeferredReplies.stub(event);
         return event;
     }
 

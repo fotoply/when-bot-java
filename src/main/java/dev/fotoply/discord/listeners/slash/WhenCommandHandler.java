@@ -27,8 +27,9 @@ public class WhenCommandHandler implements SlashCommandHandler {
     @Override
     public Mono<Void> handle(ChatInputInteractionEvent event) {
         String userId = event.getInteraction().getUser().getId().asString();
+        String channelId = event.getInteraction().getChannelId().asString();
         String roleId = event.getOptionAsSnowflake("role").map(snowflake -> snowflake.asString()).orElse(null);
-        pollService.startWhenSession(userId, roleId);
+        pollService.startWhenSession(userId, channelId, roleId);
 
         List<SelectMenu.Option> firstPage = pollService.buildFirstDateOptionsPage(pollService.listUpcomingUtcDates(90), 0, null);
 

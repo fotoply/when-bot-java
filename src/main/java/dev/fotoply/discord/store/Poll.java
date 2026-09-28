@@ -17,6 +17,7 @@ public class Poll {
     private String reminderMessageId;
     private Set<String> roleIds;
     private Long readyNotifiedAt;
+    private List<String> readyNotifiedDates;
 
     public Poll(String id, String channelId, String creatorId, List<String> dates, Set<String> roleIds, long createdAt) {
         this.id = id;
@@ -100,6 +101,15 @@ public class Poll {
         this.readyNotifiedAt = readyNotifiedAt;
     }
 
+    /** The {@link #datesEveryoneCanAttend()} the creator was last told about, or null if never told. */
+    public List<String> getReadyNotifiedDates() {
+        return readyNotifiedDates;
+    }
+
+    public void setReadyNotifiedDates(List<String> readyNotifiedDates) {
+        this.readyNotifiedDates = readyNotifiedDates == null ? null : List.copyOf(readyNotifiedDates);
+    }
+
     public long getCreatedAt() {
         return createdAt;
     }
@@ -122,6 +132,17 @@ public class Poll {
             users.addAll(values);
         }
         return users;
+    }
+
+    /** Real dates every current voter picked; empty while nobody has voted. */
+    public List<String> datesEveryoneCanAttend() {
+        Set<String> voters = voters();
+        if (voters.isEmpty()) {
+            return List.of();
+        }
+        return getRealDates().stream()
+                .filter(date -> selections.getOrDefault(date, Set.of()).containsAll(voters))
+                .toList();
     }
 
     public enum ViewMode {

@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners;
 
+import dev.fotoply.discord.DeferredReplies;
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.ReadyNotificationService;
 import dev.fotoply.discord.service.ReminderService;
@@ -234,11 +235,11 @@ class SlashCommandListenerTest {
         when(channelValue.asChannel().ofType(MessageChannel.class)).thenReturn(Mono.empty());
         when(pollStore.findById("poll-2")).thenReturn(Optional.of(poll));
         when(event.getInteraction().getUser().getId().asString()).thenReturn("creator-1");
-        completeRepliesOf(event);
+        DeferredReplies.stub(event);
 
         listener.handleSlash(event).block();
 
-        verify(event.reply().withEphemeral(true)).withContent("Destination must be a text-sendable channel.");
+        verify(event).editReply("Destination must be a text-sendable channel.");
     }
 
     @Test
@@ -264,7 +265,7 @@ class SlashCommandListenerTest {
 
         listener.handleSlash(event).block();
 
-        SessionStore.Session session = sessionStore.get("u-when");
+        SessionStore.Session session = sessionStore.get("u-when", null);
         verify(event.reply()).withEphemeral(true);
         assertThat(session).isNotNull();
         assertThat(session.getRoleIds()).containsExactly("777");
@@ -292,7 +293,7 @@ class SlashCommandListenerTest {
 
         listener.handleSelect(event).block();
 
-        SessionStore.Session session = sessionStore.get("user-nav");
+        SessionStore.Session session = sessionStore.get("user-nav", null);
         assertThat(session).isNotNull();
         assertThat(session.getFirstDateStartIndex()).isEqualTo(23);
         verify(event.edit()).withContent("Select a date range");
@@ -324,7 +325,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_lastDateSelection_whenRangeReversed_repliesWithValidationError() {
         SessionStore reversedRangeSession = new SessionStore();
-        reversedRangeSession.getOrCreate("u3").setFirstDate("2026-04-20");
+        reversedRangeSession.getOrCreate("u3", null).setFirstDate("2026-04-20");
         listener = newListener(reversedRangeSession);
 
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
@@ -340,7 +341,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_lastDateSelection_whenRangeLargerThanTwentyDays_repliesWithValidationError() {
         SessionStore oversizedRangeSession = new SessionStore();
-        oversizedRangeSession.getOrCreate("u-oversized").setFirstDate("2026-04-01");
+        oversizedRangeSession.getOrCreate("u-oversized", null).setFirstDate("2026-04-01");
         listener = newListener(oversizedRangeSession);
 
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
@@ -356,7 +357,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_lastDateSelection_whenExactlyTwentyDaysAndNoTextChannel_defersWithoutCreatingPoll() {
         SessionStore exactTwentySession = new SessionStore();
-        exactTwentySession.getOrCreate("u-exact").setFirstDate("2026-04-01");
+        exactTwentySession.getOrCreate("u-exact", null).setFirstDate("2026-04-01");
         listener = newListener(exactTwentySession);
 
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);

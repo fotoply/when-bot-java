@@ -83,6 +83,40 @@ class PollStoreMigrationTest {
     }
 
     /**
+     * Older builds cleared ready_notified_at on every vote, so a marker that survived to the upgrade
+     * was set after the last vote. Backfilling the current common dates keeps those polls from pinging
+     * their creators again right after the upgrade.
+     */
+    @Test
+    void dbMigration_constructor_whenReadyDatesColumnMissing_backfillsCommonDatesForNotifiedPolls() throws Exception {
+        Path db = tempDir.resolve("ready-dates-backfill.db");
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE polls (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, creator_id TEXT NOT NULL, message_id TEXT NULL, closed INTEGER NOT NULL DEFAULT 0, view_mode TEXT NOT NULL DEFAULT 'LIST', reminder_message_id TEXT NULL, roles TEXT NULL, ready_notified_at INTEGER NULL, created_at INTEGER NOT NULL DEFAULT 0)");
+            stmt.execute("CREATE TABLE poll_dates (poll_id TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (poll_id, date))");
+            stmt.execute("CREATE TABLE poll_votes (poll_id TEXT NOT NULL, date TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (poll_id, date, user_id))");
+
+            stmt.execute("INSERT INTO polls(id, channel_id, creator_id, ready_notified_at) VALUES ('notified', 'c1', 'u1', 555)");
+            stmt.execute("INSERT INTO polls(id, channel_id, creator_id, ready_notified_at) VALUES ('pending', 'c1', 'u1', NULL)");
+            for (String poll : List.of("notified", "pending")) {
+                stmt.execute("INSERT INTO poll_dates(poll_id, date) VALUES ('" + poll + "', '2026-04-19')");
+                stmt.execute("INSERT INTO poll_dates(poll_id, date) VALUES ('" + poll + "', '2026-04-20')");
+                stmt.execute("INSERT INTO poll_dates(poll_id, date) VALUES ('" + poll + "', '__none__')");
+                stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + poll + "', '2026-04-19', 'a')");
+                stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + poll + "', '2026-04-20', 'a')");
+                stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + poll + "', '2026-04-20', 'b')");
+            }
+        }
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            assertThat(columnExists(db, "polls", "ready_notified_dates")).isTrue();
+            assertThat(store.findById("notified").orElseThrow().getReadyNotifiedDates()).containsExactly("2026-04-20");
+            assertThat(store.findById("pending").orElseThrow().getReadyNotifiedDates()).isNull();
+        }
+    }
+
+    /**
      * Migration runs against databases this build has never seen, so neither probing for a column
      * nor adding one may be allowed to abort startup. Failing the {@code PRAGMA table_info} probe is
      * the worse case: the store then believes the column is missing and issues an {@code ALTER TABLE}

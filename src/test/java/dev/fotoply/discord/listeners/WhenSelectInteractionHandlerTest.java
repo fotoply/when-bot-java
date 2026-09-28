@@ -41,7 +41,7 @@ class WhenSelectInteractionHandlerTest {
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDateStartIndex(0);
         session.setFirstDate("2026-04-20");
-        when(pollService.getOrCreateWhenSession("u1")).thenReturn(session);
+        when(pollService.getOrCreateWhenSession(eq("u1"), any())).thenReturn(session);
         when(pollService.listUpcomingUtcDates(90)).thenReturn(List.of("2026-04-20", "2026-04-21", "2026-04-22"));
         when(pollService.formatDateLabel("2026-04-20")).thenReturn("Sun 20/04");
         when(pollService.buildFirstDateOptionsPage(anyList(), any(Integer.class), any())).thenReturn(
@@ -66,7 +66,7 @@ class WhenSelectInteractionHandlerTest {
         ReminderService reminderService = mock(ReminderService.class);
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDateStartIndex(46);
-        when(pollService.getOrCreateWhenSession("u-prev")).thenReturn(session);
+        when(pollService.getOrCreateWhenSession(eq("u-prev"), any())).thenReturn(session);
         when(pollService.listUpcomingUtcDates(90)).thenReturn(List.of("2026-04-20", "2026-04-21"));
         when(pollService.buildFirstDateOptionsPage(anyList(), any(Integer.class), any())).thenReturn(
                 List.of(SelectMenu.Option.of("prev", InteractionIds.NAV_FIRST_PREV))
@@ -91,7 +91,7 @@ class WhenSelectInteractionHandlerTest {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         ReminderService reminderService = mock(ReminderService.class);
-        when(pollService.findWhenSession("u-nofirst")).thenReturn(new SessionStore.Session());
+        when(pollService.findWhenSession(eq("u-nofirst"), any())).thenReturn(new SessionStore.Session());
 
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
@@ -110,7 +110,7 @@ class WhenSelectInteractionHandlerTest {
 
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-05-01");
-        when(pollService.findWhenSession("u-noniso")).thenReturn(session);
+        when(pollService.findWhenSession(eq("u-noniso"), any())).thenReturn(session);
         when(pollService.isIsoDate("not-a-date")).thenReturn(false);
 
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
@@ -132,7 +132,7 @@ class WhenSelectInteractionHandlerTest {
 
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-05-01");
-        when(pollService.findWhenSession("u-emptyrange")).thenReturn(session);
+        when(pollService.findWhenSession(eq("u-emptyrange"), any())).thenReturn(session);
         when(pollService.isIsoDate("2026-05-01")).thenReturn(true);
         when(pollService.buildDateRangeInclusive("2026-05-01", "2026-05-01")).thenReturn(List.of());
 
@@ -157,7 +157,7 @@ class WhenSelectInteractionHandlerTest {
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-05-04");
         Poll poll = new Poll("poll-no-reminders", "2302", "u5", List.of("2026-05-04"), null, 0L);
-        when(pollService.findWhenSession("u5")).thenReturn(session);
+        when(pollService.findWhenSession(eq("u5"), any())).thenReturn(session);
         when(pollService.isIsoDate("2026-05-04")).thenReturn(true);
         when(pollService.buildDateRangeInclusive("2026-05-04", "2026-05-04")).thenReturn(List.of("2026-05-04"));
         when(pollService.createPollForDateRange(anyString(), anyString(), anyList(), any())).thenReturn(poll);
@@ -184,7 +184,7 @@ class WhenSelectInteractionHandlerTest {
         new WhenSelectInteractionHandler(pollService, attachmentService, null).handleSelect(event).block();
 
         verify(pollService).linkPollMessage("poll-no-reminders", "2302", "2303");
-        verify(pollService).clearWhenSession("u5");
+        verify(pollService).clearWhenSession(eq("u5"), any());
         // A freshly posted poll has to register as activity, or its ready notification never arms.
         verify(pollService).recordPollActivity("poll-no-reminders");
         verify(event).deleteReply();
@@ -196,7 +196,7 @@ class WhenSelectInteractionHandlerTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-04-20");
-        when(pollService.findWhenSession("u-novalue")).thenReturn(session);
+        when(pollService.findWhenSession(eq("u-novalue"), any())).thenReturn(session);
 
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
@@ -219,7 +219,7 @@ class WhenSelectInteractionHandlerTest {
             upcoming.add(String.format("2026-05-%02d", day));
         }
 
-        when(pollService.getOrCreateWhenSession("u-cap")).thenReturn(session);
+        when(pollService.getOrCreateWhenSession(eq("u-cap"), any())).thenReturn(session);
         when(pollService.isIsoDate("2026-05-01")).thenReturn(true);
         when(pollService.listUpcomingUtcDates(90)).thenReturn(upcoming);
         when(pollService.listUpcomingUtcDates(120)).thenReturn(upcoming);
@@ -248,7 +248,7 @@ class WhenSelectInteractionHandlerTest {
 
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-05-01");
-        when(pollService.findWhenSession("u2")).thenReturn(session);
+        when(pollService.findWhenSession(eq("u2"), any())).thenReturn(session);
         when(pollService.isIsoDate("2026-05-01")).thenReturn(true);
         when(pollService.buildDateRangeInclusive("2026-05-01", "2026-05-01")).thenReturn(List.of("2026-05-01"));
         when(pollService.createPollForDateRange(anyString(), anyString(), anyList(), any())).thenThrow(new RuntimeException("create failed"));
@@ -280,7 +280,7 @@ class WhenSelectInteractionHandlerTest {
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-05-02");
         Poll poll = new Poll("poll-1", "2102", "u3", List.of("2026-05-02"), null, 0L);
-        when(pollService.findWhenSession("u3")).thenReturn(session);
+        when(pollService.findWhenSession(eq("u3"), any())).thenReturn(session);
         when(pollService.isIsoDate("2026-05-02")).thenReturn(true);
         when(pollService.buildDateRangeInclusive("2026-05-02", "2026-05-02")).thenReturn(List.of("2026-05-02"));
         when(pollService.createPollForDateRange(anyString(), anyString(), anyList(), any())).thenReturn(poll);
@@ -319,7 +319,7 @@ class WhenSelectInteractionHandlerTest {
         SessionStore.Session session = new SessionStore.Session();
         session.setFirstDate("2026-05-03");
         Poll poll = new Poll("poll-2", "2202", "u4", List.of("2026-05-03"), null, 0L);
-        when(pollService.findWhenSession("u4")).thenReturn(session);
+        when(pollService.findWhenSession(eq("u4"), any())).thenReturn(session);
         when(pollService.isIsoDate("2026-05-03")).thenReturn(true);
         when(pollService.buildDateRangeInclusive("2026-05-03", "2026-05-03")).thenReturn(List.of("2026-05-03"));
         when(pollService.createPollForDateRange(anyString(), anyString(), anyList(), any())).thenReturn(poll);

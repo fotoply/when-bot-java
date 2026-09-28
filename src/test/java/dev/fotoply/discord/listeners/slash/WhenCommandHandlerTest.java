@@ -24,13 +24,14 @@ class WhenCommandHandlerTest {
         List<SelectMenu.Option> firstPage = List.of(SelectMenu.Option.of("2026-04-18", "2026-04-18"));
 
         when(event.getInteraction().getUser().getId().asString()).thenReturn("u-when");
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of("777")));
         when(pollService.listUpcomingUtcDates(90)).thenReturn(upcomingDates);
         when(pollService.buildFirstDateOptionsPage(upcomingDates, 0, null)).thenReturn(firstPage);
 
         handler.handle(event).block();
 
-        verify(pollService).startWhenSession("u-when", "777");
+        verify(pollService).startWhenSession("u-when", "555", "777");
         verify(pollService).listUpcomingUtcDates(90);
         verify(pollService).buildFirstDateOptionsPage(upcomingDates, 0, null);
         verify(event.reply()).withEphemeral(true);
@@ -46,13 +47,14 @@ class WhenCommandHandlerTest {
         List<SelectMenu.Option> firstPage = List.of(SelectMenu.Option.of("2026-04-18", "2026-04-18"));
 
         when(event.getInteraction().getUser().getId().asString()).thenReturn("u-when-no-role");
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
         when(pollService.listUpcomingUtcDates(90)).thenReturn(upcomingDates);
         when(pollService.buildFirstDateOptionsPage(upcomingDates, 0, null)).thenReturn(firstPage);
 
         handler.handle(event).block();
 
-        verify(pollService).startWhenSession("u-when-no-role", null);
+        verify(pollService).startWhenSession("u-when-no-role", "555", null);
         verify(event.reply()).withEphemeral(true);
         verify(event.reply().withEphemeral(true)).withContent("Select a date range");
     }

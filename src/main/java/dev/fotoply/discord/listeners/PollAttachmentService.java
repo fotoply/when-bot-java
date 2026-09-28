@@ -18,6 +18,8 @@ import reactor.core.scheduler.Schedulers;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLConnection;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -25,6 +27,14 @@ import java.util.Optional;
 public class PollAttachmentService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(PollAttachmentService.class);
+
+    static final Duration AVATAR_CONNECT_TIMEOUT = Duration.ofSeconds(5);
+    static final Duration AVATAR_READ_TIMEOUT = Duration.ofSeconds(5);
+    private static final Duration AVATAR_DOWNLOAD_TIMEOUT = Duration.ofSeconds(10);
+
+    protected Duration avatarDownloadTimeout() {
+        return AVATAR_DOWNLOAD_TIMEOUT;
+    }
 
     static String normalizeLabel(String label, String fallback) {
         if (label == null) {
@@ -119,11 +129,19 @@ public class PollAttachmentService {
         }
 
         return Mono.fromCallable(() -> {
-                    try (InputStream input = URI.create(avatarUrl).toURL().openStream()) {
+                    // URLConnection defaults to no timeouts at all, so a stalled CDN connection would
+                    // hang this download - and with it the whole poll refresh - indefinitely.
+                    URLConnection connection = URI.create(avatarUrl).toURL().openConnection();
+                    connection.setConnectTimeout((int) AVATAR_CONNECT_TIMEOUT.toMillis());
+                    connection.setReadTimeout((int) AVATAR_READ_TIMEOUT.toMillis());
+                    try (InputStream input = connection.getInputStream()) {
                         return Optional.of(input.readAllBytes());
                     }
                 })
                 .subscribeOn(Schedulers.boundedElastic())
+                // The read timeout bounds each read, not the whole body, so a trickling response still
+                // needs an overall cap.
+                .timeout(avatarDownloadTimeout())
                 .onErrorResume(error -> {
                     LOGGER.warn("Failed downloading avatar for grid image from {}", avatarUrl, error);
                     return Mono.just(Optional.empty());

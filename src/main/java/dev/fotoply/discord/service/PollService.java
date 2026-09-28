@@ -31,27 +31,30 @@ public class PollService {
         this.readyNotificationService = readyNotificationService;
     }
 
-    public SessionStore.Session startWhenSession(String userId, @Nullable String roleId) {
-        SessionStore.Session session = sessionStore.getOrCreate(userId);
+    public SessionStore.Session startWhenSession(String userId, String channelId, @Nullable String roleId) {
+        SessionStore.Session session = sessionStore.getOrCreate(userId, channelId);
         Set<String> selectedRoleIds = new HashSet<>();
         if (roleId != null && !roleId.isBlank()) {
             selectedRoleIds.add(roleId);
         }
         session.setRoleIds(selectedRoleIds);
+        // A fresh /when starts from nothing; a first date left over from an abandoned setup would
+        // otherwise pair with whatever last date gets picked next.
+        session.setFirstDate(null);
         session.setFirstDateStartIndex(0);
         return session;
     }
 
-    public SessionStore.Session getOrCreateWhenSession(String userId) {
-        return sessionStore.getOrCreate(userId);
+    public SessionStore.Session getOrCreateWhenSession(String userId, String channelId) {
+        return sessionStore.getOrCreate(userId, channelId);
     }
 
-    public SessionStore.@Nullable Session findWhenSession(String userId) {
-        return sessionStore.get(userId);
+    public SessionStore.@Nullable Session findWhenSession(String userId, String channelId) {
+        return sessionStore.get(userId, channelId);
     }
 
-    public void clearWhenSession(String userId) {
-        sessionStore.clear(userId);
+    public void clearWhenSession(String userId, String channelId) {
+        sessionStore.clear(userId, channelId);
     }
 
     public List<String> listUpcomingUtcDates(int days) {

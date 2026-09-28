@@ -12,8 +12,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Mono;
 
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 
@@ -116,6 +119,37 @@ class PollAttachmentServiceTest {
         Path missing = tempDir.resolve("absent.png");
 
         assertThat(service.fetchAvatarBytes(missing.toUri().toString()).block()).isEmpty();
+    }
+
+    /**
+     * A server that accepts the connection and then never answers is the stalled-CDN case: without
+     * timeouts the download, and the poll refresh waiting on it, would hang forever.
+     */
+    @Test
+    void fetchAvatarBytes_whenServerNeverResponds_givesUpAfterTheDownloadTimeout() throws Exception {
+        PollAttachmentService impatient = new PollAttachmentService() {
+            @Override
+            protected Duration avatarDownloadTimeout() {
+                return Duration.ofMillis(300);
+            }
+        };
+
+        try (ServerSocket silent = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            String url = "http://127.0.0.1:" + silent.getLocalPort() + "/avatar.png";
+            long started = System.nanoTime();
+
+            Optional<byte[]> bytes = impatient.fetchAvatarBytes(url).block(Duration.ofSeconds(4));
+
+            assertThat(bytes).isEmpty();
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(PollAttachmentService.AVATAR_READ_TIMEOUT);
+        }
+    }
+
+    @Test
+    void avatarTimeouts_areBoundedAndTheOverallCapCoversConnectAndRead() {
+        assertThat(PollAttachmentService.AVATAR_CONNECT_TIMEOUT).isPositive();
+        assertThat(PollAttachmentService.AVATAR_READ_TIMEOUT).isPositive();
+        assertThat(service.avatarDownloadTimeout()).isEqualTo(Duration.ofSeconds(10));
     }
 
     // ------------------------------------------------------- profile resolution

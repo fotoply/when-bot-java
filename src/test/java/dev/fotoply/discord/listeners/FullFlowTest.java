@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners;
 
+import dev.fotoply.discord.DeferredReplies;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.fotoply.discord.ChannelConfigKeys;
 import dev.fotoply.discord.GlobalCommandRegistrar;
@@ -323,7 +324,7 @@ class FullFlowTest {
         runtime.selectEvents().tryEmitNext(firstSelect);
 
         verify(firstSelect.reply().withEphemeral(true), timeout(1000)).withContent("No selection received.");
-        assertThat(runtime.pollService().findWhenSession(userId)).isNotNull();
+        assertThat(runtime.pollService().findWhenSession(userId, null)).isNotNull();
 
         runtime.close();
     }
@@ -346,7 +347,7 @@ class FullFlowTest {
         runtime.selectEvents().tryEmitNext(firstSelect);
 
         verify(firstSelect.reply().withEphemeral(true), timeout(1000)).withContent("Invalid first date.");
-        assertThat(runtime.pollService().findWhenSession(userId)).isNotNull();
+        assertThat(runtime.pollService().findWhenSession(userId, null)).isNotNull();
 
         runtime.close();
     }
@@ -380,7 +381,7 @@ class FullFlowTest {
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("Range must be 1-20 days inclusive.");
         assertThat(pollStore.openPolls()).isEmpty();
-        assertThat(runtime.pollService().findWhenSession(userId)).isNotNull();
+        assertThat(runtime.pollService().findWhenSession(userId, null)).isNotNull();
 
         runtime.close();
     }
@@ -583,7 +584,7 @@ class FullFlowTest {
         ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), destinationChannelId, creatorId, sourceChannelId, destinationChannel);
         runtime.slashEvents().tryEmitNext(repostEvent);
 
-        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Poll reposted.");
+        verify(repostEvent, timeout(1000)).editReply("Poll reposted.");
         awaitPollLinkedToMessage(newMessageId);
 
         assertThat(pollStore.findByMessageId(newMessageId)).isPresent();
@@ -649,7 +650,7 @@ class FullFlowTest {
         );
         runtime.slashEvents().tryEmitNext(repostEvent);
 
-        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Poll reposted.");
+        verify(repostEvent, timeout(1000)).editReply("Poll reposted.");
         awaitPollLinkedToMessage(newMessageId);
         verify(oldMessage, timeout(1000)).delete();
         assertThat(pollStore.findByMessageId(newMessageId)).isPresent();
@@ -672,8 +673,7 @@ class FullFlowTest {
 
         runtime.slashEvents().tryEmitNext(repostEvent);
 
-        verify(repostEvent.reply().withEphemeral(true), timeout(1000))
-                .withContent("Destination must be a text-sendable channel.");
+        verify(repostEvent, timeout(1000)).editReply("Destination must be a text-sendable channel.");
         assertThat(pollStore.findByMessageId("93322")).isPresent();
         runtime.close();
     }
@@ -711,7 +711,7 @@ class FullFlowTest {
         ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), destinationChannelId, creatorId, sourceChannelId, destinationChannel);
         runtime.slashEvents().tryEmitNext(repostEvent);
 
-        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Poll reposted.");
+        verify(repostEvent, timeout(1000)).editReply("Poll reposted.");
         awaitPollLinkedToMessage(newMessageId);
         verify(oldMessage, never()).delete();
         assertThat(pollStore.findByMessageId(newMessageId)).isPresent();
@@ -751,7 +751,7 @@ class FullFlowTest {
         ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), destinationChannelId, creatorId, sourceChannelId, destinationChannel);
         runtime.slashEvents().tryEmitNext(repostEvent);
 
-        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Poll reposted.");
+        verify(repostEvent, timeout(1000)).editReply("Poll reposted.");
         verify(createMono, timeout(1000)).withFiles(gridFile);
         awaitPollLinkedToMessage(newMessageId);
         runtime.close();
@@ -826,7 +826,7 @@ class FullFlowTest {
             MessageInteractionEvent reopenEvent = reopenPollEvent("93102", "admin-reopen");
             runtime.messageEvents().tryEmitNext(reopenEvent);
 
-            verify(reopenEvent.reply().withEphemeral(true), timeout(1000)).withContent(anyString());
+            verify(reopenEvent, timeout(1000)).editReply("Poll reopened.");
             awaitPollClosedState(poll.getId(), false);
             Poll reopened = pollStore.findById(poll.getId()).orElseThrow();
             assertThat(reopened.getMessageId()).isEqualTo("93102");
@@ -932,7 +932,7 @@ class FullFlowTest {
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("Last date must be on or after first date.");
         assertThat(pollStore.openPolls()).isEmpty();
-        assertThat(runtime.pollService().findWhenSession("u-invalid-range")).isNotNull();
+        assertThat(runtime.pollService().findWhenSession("u-invalid-range", null)).isNotNull();
         runtime.close();
     }
 
@@ -1393,8 +1393,7 @@ class FullFlowTest {
                     PermissionSet.of(Permission.ADMINISTRATOR));
             runtime.messageEvents().tryEmitNext(reopen);
 
-            verify(reopen.reply().withEphemeral(true), timeout(1000))
-                    .withContent("Poll is already open. Poll message refreshed.");
+            verify(reopen, timeout(1000)).editReply("Poll is already open. Poll message refreshed.");
             assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isFalse();
             assertThat(pollStore.findById(poll.getId()).orElseThrow().getViewMode()).isEqualTo(Poll.ViewMode.LIST);
         } finally {
@@ -1720,7 +1719,7 @@ class FullFlowTest {
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("No selection received.");
         assertThat(pollStore.openPolls()).isEmpty();
-        SessionStore.Session session = runtime.pollService().findWhenSession(userId);
+        SessionStore.Session session = runtime.pollService().findWhenSession(userId, null);
         assertThat(session).isNotNull();
         assertThat(session.getFirstDate()).isEqualTo(firstDate);
         runtime.close();
@@ -1767,7 +1766,7 @@ class FullFlowTest {
 
         verify(channel, timeout(1000)).createMessage(anyString());
         assertThat(pollStore.findByMessageId(messageId)).isPresent();
-        assertThat(runtime.pollService().findWhenSession(userId)).isNull();
+        assertThat(runtime.pollService().findWhenSession(userId, null)).isNull();
         runtime.close();
     }
 
@@ -2104,6 +2103,7 @@ class FullFlowTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
         when(member.getBasePermissions()).thenReturn(Mono.just(PermissionSet.of(Permission.ADMINISTRATOR)));
+        DeferredReplies.stub(event);
         return event;
     }
 
@@ -2132,6 +2132,7 @@ class FullFlowTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
         when(member.getBasePermissions()).thenReturn(Mono.just(PermissionSet.of(Permission.ADMINISTRATOR)));
+        DeferredReplies.stub(event);
         return event;
     }
 
@@ -2162,6 +2163,7 @@ class FullFlowTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
         when(member.getBasePermissions()).thenReturn(Mono.just(PermissionSet.of(Permission.ADMINISTRATOR)));
+        DeferredReplies.stub(event);
         return event;
     }
 
@@ -2329,6 +2331,7 @@ class FullFlowTest {
         when(replyMono.withEphemeral(true)).thenReturn(replyMono);
         when(replyMono.withContent(anyString())).thenReturn(replyMono);
         when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        DeferredReplies.stub(event);
         return event;
     }
 

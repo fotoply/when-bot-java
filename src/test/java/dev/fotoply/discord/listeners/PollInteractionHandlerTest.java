@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners;
 
+import dev.fotoply.discord.DeferredReplies;
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.PollService;
@@ -110,10 +111,13 @@ class PollInteractionHandlerTest {
         when(target.getId()).thenReturn(Snowflake.of("1001"));
         when(pollService.findPollByMessage("1001")).thenReturn(Optional.of(poll));
         when(pollUpdateBatchService.flushNow("poll-open")).thenReturn(Mono.empty());
+        DeferredReplies.stub(event);
 
         handler.handleMessageContext(event).block();
 
+        verify(event.deferReply()).withEphemeral(true);
         verify(pollUpdateBatchService).flushNow("poll-open");
+        verify(event).editReply("Poll is already open. Poll message refreshed.");
         verify(pollService, never()).reopenPollById("poll-open");
     }
 
@@ -144,11 +148,13 @@ class PollInteractionHandlerTest {
         when(target.getId()).thenReturn(Snowflake.of("1002"));
         when(pollService.findPollByMessage("1002")).thenReturn(Optional.of(poll));
         when(pollUpdateBatchService.flushNow("poll-closed")).thenReturn(Mono.empty());
+        DeferredReplies.stub(event);
 
         handler.handleMessageContext(event).block();
 
         verify(pollService).reopenPollById("poll-closed");
         verify(pollUpdateBatchService).flushNow("poll-closed");
+        verify(event).editReply("Poll reopened.");
         verify(pollUpdateBatchService, never()).scheduleRefresh("poll-closed");
     }
 

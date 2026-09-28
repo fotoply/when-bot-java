@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners.slash;
 
+import dev.fotoply.discord.DeferredReplies;
 import dev.fotoply.discord.GlobalCommandRegistrar;
 import dev.fotoply.discord.service.ConfigService;
 import dev.fotoply.discord.service.PermissionService;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -253,16 +255,22 @@ class ConfigCommandHandlerTest {
         PermissionSet perms = PermissionSet.none();
         ApplicationCommandInteractionOption refresh = mock(ApplicationCommandInteractionOption.class);
         when(refresh.getName()).thenReturn("refresh-commands");
-        when(globalCommandRegistrar.refreshCommands())
-                .thenReturn(new GlobalCommandRegistrar.RefreshCommandsResult("global", 2, 4));
+        AtomicReference<String> refreshThread = new AtomicReference<>();
+        when(globalCommandRegistrar.refreshCommands()).thenAnswer(invocation -> {
+            refreshThread.set(Thread.currentThread().getName());
+            return new GlobalCommandRegistrar.RefreshCommandsResult("global", 2, 4);
+        });
 
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(refresh));
         when(permissionService.isAdmin(perms)).thenReturn(true);
+        DeferredReplies.stub(event);
 
-        run(event);
+        handler.handle(event).block(Duration.ofSeconds(5));
 
-        verify(globalCommandRegistrar).refreshCommands();
-        verify(event.reply().withEphemeral(true)).withContent("Commands refreshed (global). Deleted: 2, synced: 4.");
+        verify(event.deferReply()).withEphemeral(true);
+        verify(event).editReply("Commands refreshed (global). Deleted: 2, synced: 4.");
+        // The refresh is a chain of blocking REST calls; it must not run on the event thread.
+        assertThat(refreshThread.get()).startsWith("boundedElastic");
     }
 
     @Test
@@ -274,10 +282,11 @@ class ConfigCommandHandlerTest {
 
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(refresh));
         when(permissionService.isAdmin(perms)).thenReturn(true);
+        DeferredReplies.stub(event);
 
-        run(event);
+        handler.handle(event).block(Duration.ofSeconds(5));
 
-        verify(event.reply().withEphemeral(true)).withContent("Failed to refresh commands. Check logs for details.");
+        verify(event).editReply("Failed to refresh commands. Check logs for details.");
     }
 
     /**

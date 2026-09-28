@@ -29,7 +29,7 @@ Most commands except `/when` are are limited to people with the `Administrate` p
 
 ## Running
 
-Requires Java 21 or newer.
+Requires Java 25 or newer.
 
 ```
 ./gradlew bootRun

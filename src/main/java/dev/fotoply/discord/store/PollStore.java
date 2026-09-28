@@ -55,6 +55,7 @@ public class PollStore implements AutoCloseable {
                       reminder_message_id TEXT NULL,
                       roles TEXT NULL,
                       ready_notified_at INTEGER NULL,
+                      ready_notified_dates TEXT NULL,
                       created_at INTEGER NOT NULL
                     )
                     """);
@@ -95,16 +96,34 @@ public class PollStore implements AutoCloseable {
         ensurePollsColumn("roles", "TEXT NULL");
         ensurePollsColumn("ready_notified_at", "INTEGER NULL");
         ensurePollsColumn("created_at", "INTEGER NOT NULL DEFAULT 0");
+        if (ensurePollsColumn("ready_notified_dates", "TEXT NULL")) {
+            backfillReadyNotifiedDates();
+        }
     }
 
-    private void ensurePollsColumn(String columnName, String definition) {
+    /** Returns true only when the column was missing and has now been added. */
+    private boolean ensurePollsColumn(String columnName, String definition) {
         if (pollsColumnExists(columnName)) {
-            return;
+            return false;
         }
         try (Statement statement = connection.createStatement()) {
             statement.execute("ALTER TABLE polls ADD COLUMN " + columnName + " " + definition);
+            return true;
         } catch (Exception e) {
             LOGGER.warn("Failed to add polls.{} column during migration", columnName, e);
+            return false;
+        }
+    }
+
+    /**
+     * Older builds cleared ready_notified_at on every vote, so a marker that is still set was set after
+     * the last vote: the poll's current common dates are exactly the ones the creator was told about.
+     */
+    private void backfillReadyNotifiedDates() throws Exception {
+        for (Poll poll : allPolls()) {
+            if (poll.getReadyNotifiedAt() != null) {
+                writeReadyNotifiedDates(poll.getId(), poll.datesEveryoneCanAttend());
+            }
         }
     }
 
@@ -127,7 +146,7 @@ public class PollStore implements AutoCloseable {
         Poll poll = new Poll(pollId, channelId, creatorId, realDates, roleIds, now);
 
         try (PreparedStatement insert = connection.prepareStatement(
-                "INSERT INTO polls(id, channel_id, creator_id, message_id, closed, view_mode, reminder_message_id, roles, ready_notified_at, created_at) VALUES (?, ?, ?, NULL, 0, 'LIST', NULL, ?, NULL, ?)")) {
+                "INSERT INTO polls(id, channel_id, creator_id, message_id, closed, view_mode, reminder_message_id, roles, ready_notified_at, ready_notified_dates, created_at) VALUES (?, ?, ?, NULL, 0, 'LIST', NULL, ?, NULL, NULL, ?)")) {
             insert.setString(1, poll.getId());
             insert.setString(2, channelId);
             insert.setString(3, creatorId);
@@ -203,7 +222,6 @@ public class PollStore implements AutoCloseable {
             } else {
                 deleteVote(pollId, date, userId);
             }
-            clearReadyNotificationState(pollId);
         });
         return true;
     }
@@ -222,17 +240,8 @@ public class PollStore implements AutoCloseable {
                 insertVotesForAllRealDates(pollId, userId);
                 deleteVote(pollId, Poll.NONE, userId);
             }
-
-            clearReadyNotificationState(pollId);
         });
         return true;
-    }
-
-    private void clearReadyNotificationState(String pollId) throws Exception {
-        try (PreparedStatement update = connection.prepareStatement("UPDATE polls SET ready_notified_at = NULL WHERE id = ?")) {
-            update.setString(1, pollId);
-            update.executeUpdate();
-        }
     }
 
     public synchronized void setMessageAndChannel(String pollId, String channelId, String messageId) throws Exception {
@@ -281,13 +290,21 @@ public class PollStore implements AutoCloseable {
         }
     }
 
-    public synchronized void setReadyNotifiedAt(String pollId, Long value) throws Exception {
-        try (PreparedStatement update = connection.prepareStatement("UPDATE polls SET ready_notified_at = ? WHERE id = ?")) {
-            if (value == null) {
-                update.setNull(1, java.sql.Types.BIGINT);
-            } else {
-                update.setLong(1, value);
+    /** Records that the creator was told everyone responded, and which dates suited everyone then. */
+    public synchronized void markReadyNotified(String pollId, long notifiedAt, List<String> dates) throws Exception {
+        inTransaction(() -> {
+            try (PreparedStatement update = connection.prepareStatement("UPDATE polls SET ready_notified_at = ? WHERE id = ?")) {
+                update.setLong(1, notifiedAt);
+                update.setString(2, pollId);
+                update.executeUpdate();
             }
+            writeReadyNotifiedDates(pollId, dates);
+        });
+    }
+
+    private void writeReadyNotifiedDates(String pollId, List<String> dates) throws Exception {
+        try (PreparedStatement update = connection.prepareStatement("UPDATE polls SET ready_notified_dates = ? WHERE id = ?")) {
+            update.setString(1, mapper.writeValueAsString(dates));
             update.setString(2, pollId);
             update.executeUpdate();
         }
@@ -309,7 +326,8 @@ public class PollStore implements AutoCloseable {
                         rs.getString("view_mode"),
                         rs.getString("roles"),
                         rs.getLong("ready_notified_at"),
-                        rs.wasNull()
+                        rs.wasNull(),
+                        rs.getString("ready_notified_dates")
                 );
                 rowsById.put(row.id(), row);
             }
@@ -336,6 +354,7 @@ public class PollStore implements AutoCloseable {
             if (!row.readyWasNull()) {
                 poll.setReadyNotifiedAt(row.readyNotifiedAt());
             }
+            poll.setReadyNotifiedDates(parseReadyNotifiedDates(row.id(), row.readyDatesRaw()));
 
             Map<String, Set<String>> votesByDate = votesByPollId.getOrDefault(row.id(), Map.of());
             for (Map.Entry<String, Set<String>> entry : votesByDate.entrySet()) {
@@ -412,6 +431,7 @@ public class PollStore implements AutoCloseable {
         if (!rs.wasNull()) {
             poll.setReadyNotifiedAt(ready);
         }
+        poll.setReadyNotifiedDates(parseReadyNotifiedDates(id, rs.getString("ready_notified_dates")));
 
         try (PreparedStatement voteStmt = connection.prepareStatement("SELECT date, user_id FROM poll_votes WHERE poll_id = ?")) {
             voteStmt.setString(1, id);
@@ -438,6 +458,18 @@ public class PollStore implements AutoCloseable {
             return new LinkedHashSet<>(parsed);
         } catch (Exception parseError) {
             LOGGER.warn("Failed parsing roles JSON while loading poll {}", pollId, parseError);
+            return null;
+        }
+    }
+
+    private List<String> parseReadyNotifiedDates(String pollId, String raw) {
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return mapper.readValue(raw, STRING_LIST);
+        } catch (Exception parseError) {
+            LOGGER.warn("Failed parsing ready_notified_dates JSON while loading poll {}", pollId, parseError);
             return null;
         }
     }
@@ -585,7 +617,8 @@ public class PollStore implements AutoCloseable {
             String viewMode,
             String rolesRaw,
             long readyNotifiedAt,
-            boolean readyWasNull
+            boolean readyWasNull,
+            String readyDatesRaw
     ) {
     }
 

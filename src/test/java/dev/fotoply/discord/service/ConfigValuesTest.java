@@ -37,6 +37,17 @@ class ConfigValuesTest {
         assertNull(ConfigValues.parseDelayMillis("9223372036854775808h"));
     }
 
+    /**
+     * Unchecked multiplication would wrap these back round: 213503982335 days comes out as roughly
+     * 9.5 hours, which is positive and would sail through the "delay must be above zero" check.
+     */
+    @Test
+    void configDelay_parseDelayMillis_whenValueOverflowsMillis_returnsNull() {
+        assertNull(ConfigValues.parseDelayMillis("213503982335d"));
+        assertNull(ConfigValues.parseDelayMillis("153722867280913"));
+        assertEquals(Long.MAX_VALUE / 86_400_000L * 86_400_000L, ConfigValues.parseDelayMillis((Long.MAX_VALUE / 86_400_000L) + "d"));
+    }
+
     @Test
     void configStartTime_normalizeStartTime_whenTopOfHourOrClear_acceptsValue() {
         assertEquals("08:00", ConfigValues.normalizeStartTime("08:00"));

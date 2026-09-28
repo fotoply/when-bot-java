@@ -19,6 +19,12 @@ plugins {
 group = "dev.fotoply.discord"
 version = "1"
 
+java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(25))
+    }
+}
+
 springBoot {
     mainClass.set("dev.fotoply.discord.SpringBot")
 }

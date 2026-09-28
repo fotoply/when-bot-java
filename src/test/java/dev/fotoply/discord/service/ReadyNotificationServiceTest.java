@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -111,6 +112,7 @@ class ReadyNotificationServiceTest {
         FakeReminderService reminderService = new FakeReminderService(Set.of());
         Poll poll = testPoll("p4");
         poll.setReadyNotifiedAt(123L);
+        poll.setReadyNotifiedDates(poll.datesEveryoneCanAttend());
         when(pollStore.findById("p4")).thenReturn(Optional.of(poll));
 
         service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
@@ -119,41 +121,81 @@ class ReadyNotificationServiceTest {
         assertThat(service.hasPending("p4")).isFalse();
     }
 
+    /**
+     * Someone withdrawing and re-entering the same answers must not earn the creator a second "all set"
+     * message: the record of what they were told survives the dip in participation.
+     */
     @Test
-    void readyNotify_onPollActivity_whenReadyFlagRegresses_clearsFlagAndAllowsReschedule() throws Exception {
+    void readyNotify_onPollActivity_whenParticipationDipsAndRecoversWithSameDates_doesNotNotifyAgain() throws Exception {
         PollStore pollStore = mock(PollStore.class);
         FakeReminderService reminderService = new FakeReminderService(Set.of("u2"));
-        Poll poll = testPoll("p5");
+        Poll poll = votedPoll("p5");
         poll.setReadyNotifiedAt(456L);
+        poll.setReadyNotifiedDates(List.of("2026-04-17"));
         when(pollStore.findById("p5")).thenReturn(Optional.of(poll));
 
         service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
         service.onPollActivity("p5").block();
-
-        verify(pollStore).setReadyNotifiedAt(eq("p5"), eq((Long) null));
         assertThat(service.hasPending("p5")).isFalse();
 
-        poll.setReadyNotifiedAt(null);
         reminderService.setNonResponders(Set.of());
         service.onPollActivity("p5").block();
 
-        assertThat(service.hasPending("p5")).isTrue();
+        assertThat(service.hasPending("p5")).isFalse();
+        verify(pollStore, never()).markReadyNotified(anyString(), anyLong(), anyList());
     }
 
     @Test
-    void readyNotify_onPollActivity_whenReadyFlagClearThrows_isNonFatal() throws Exception {
+    void readyNotify_onPollActivity_whenCommonDatesChangedSinceNotification_schedulesAgain() {
         PollStore pollStore = mock(PollStore.class);
-        FakeReminderService reminderService = new FakeReminderService(Set.of("u2"));
-        Poll poll = testPoll("p5b");
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = votedPoll("p5b");
         poll.setReadyNotifiedAt(999L);
+        poll.setReadyNotifiedDates(List.of("2026-04-18"));
         when(pollStore.findById("p5b")).thenReturn(Optional.of(poll));
-        doThrow(new RuntimeException("write failed")).when(pollStore).setReadyNotifiedAt(eq("p5b"), eq((Long) null));
 
         service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
         service.onPollActivity("p5b").block();
 
-        verify(pollStore).setReadyNotifiedAt(eq("p5b"), eq((Long) null));
-        assertThat(service.hasPending("p5b")).isFalse();
+        assertThat(service.hasPending("p5b")).isTrue();
+    }
+
+    /** A change that is undone before the delay runs out leaves nothing new to tell the creator. */
+    @Test
+    void readyNotify_onPollActivity_whenCommonDatesRevertBeforeSending_cancelsThePendingSend() {
+        PollStore pollStore = mock(PollStore.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = votedPoll("p5c");
+        poll.setReadyNotifiedAt(999L);
+        poll.setReadyNotifiedDates(List.of("2026-04-18"));
+        when(pollStore.findById("p5c")).thenReturn(Optional.of(poll));
+
+        service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
+        service.onPollActivity("p5c").block();
+        assertThat(service.hasPending("p5c")).isTrue();
+
+        poll.setReadyNotifiedDates(poll.datesEveryoneCanAttend());
+        service.onPollActivity("p5c").block();
+
+        assertThat(service.hasPending("p5c")).isFalse();
+    }
+
+    @Test
+    void readyNotify_sendReadyIfStillValid_whenCreatorAlreadyToldAboutTheseDates_sendsNothing() throws Exception {
+        PollStore pollStore = mock(PollStore.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        FakeReminderService reminderService = new FakeReminderService(Set.of());
+        Poll poll = votedPoll("p5d");
+        poll.setReadyNotifiedAt(999L);
+        poll.setReadyNotifiedDates(List.of("2026-04-17"));
+        when(pollStore.findById("p5d")).thenReturn(Optional.of(poll));
+
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        localService.sendReadyIfStillValid("p5d").block();
+
+        verify(client, never()).getChannelById(org.mockito.ArgumentMatchers.any());
+        verify(pollStore, never()).markReadyNotified(anyString(), anyLong(), anyList());
+        localService.stop();
     }
 
     @Test
@@ -205,7 +247,7 @@ class ReadyNotificationServiceTest {
         ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
         localService.sendReadyIfStillValid("p7").block();
 
-        verify(pollStore).setReadyNotifiedAt(eq("p7"), org.mockito.ArgumentMatchers.anyLong());
+        verify(pollStore).markReadyNotified(eq("p7"), anyLong(), anyList());
         localService.stop();
     }
 
@@ -226,7 +268,7 @@ class ReadyNotificationServiceTest {
         localService.sendReadyIfStillValid("p7x").block();
 
         verify(channel).createMessage("All set <@creator> everyone has responded.");
-        verify(pollStore).setReadyNotifiedAt(eq("p7x"), anyLong());
+        verify(pollStore).markReadyNotified(eq("p7x"), anyLong(), eq(List.of()));
         localService.stop();
     }
 
@@ -244,12 +286,12 @@ class ReadyNotificationServiceTest {
         when(createMono.then()).thenReturn(Mono.empty());
         doThrow(new RuntimeException("cannot persist ready timestamp"))
                 .when(pollStore)
-                .setReadyNotifiedAt(eq("p7y"), anyLong());
+                .markReadyNotified(eq("p7y"), anyLong(), anyList());
 
         ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
         localService.sendReadyIfStillValid("p7y").block();
 
-        verify(pollStore).setReadyNotifiedAt(eq("p7y"), anyLong());
+        verify(pollStore).markReadyNotified(eq("p7y"), anyLong(), anyList());
         localService.stop();
     }
 
@@ -269,7 +311,7 @@ class ReadyNotificationServiceTest {
         ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
         localService.sendReadyIfStillValid("p7z").block();
 
-        verify(pollStore, never()).setReadyNotifiedAt(eq("p7z"), anyLong());
+        verify(pollStore, never()).markReadyNotified(eq("p7z"), anyLong(), anyList());
         localService.stop();
     }
 
@@ -299,7 +341,7 @@ class ReadyNotificationServiceTest {
         localService.sendReadyIfStillValid("p7c").block();
 
         org.mockito.Mockito.verify(pollStore, org.mockito.Mockito.never())
-                .setReadyNotifiedAt(eq("p7c"), org.mockito.ArgumentMatchers.anyLong());
+                .markReadyNotified(eq("p7c"), anyLong(), anyList());
         localService.stop();
     }
 
@@ -519,7 +561,7 @@ class ReadyNotificationServiceTest {
 
         localService.sendReadyIfStillValid("p-sent-cancel").block();
 
-        verify(pollStore).setReadyNotifiedAt(eq("p-sent-cancel"), anyLong());
+        verify(pollStore).markReadyNotified(eq("p-sent-cancel"), anyLong(), anyList());
         assertThat(localService.hasPending("p-sent-cancel")).isFalse();
     }
 
@@ -569,6 +611,14 @@ class ReadyNotificationServiceTest {
 
     private static Poll testPoll(String pollId) {
         return new Poll(pollId, "1001", "creator", List.of("2026-04-17"), null, System.currentTimeMillis());
+    }
+
+    /** Two voters who can both make 2026-04-17 only. */
+    private static Poll votedPoll(String pollId) {
+        Poll poll = new Poll(pollId, "1001", "creator", List.of("2026-04-17", "2026-04-18"), null, System.currentTimeMillis());
+        poll.getSelections().get("2026-04-17").addAll(Set.of("u1", "u2"));
+        poll.getSelections().get("2026-04-18").add("u1");
+        return poll;
     }
 
 

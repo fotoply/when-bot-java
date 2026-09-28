@@ -117,11 +117,18 @@ public class PollCommandHandler implements SlashCommandHandler {
                 .map(value -> value.asChannel().ofType(MessageChannel.class))
                 .orElseGet(() -> event.getInteraction().getChannel().ofType(MessageChannel.class));
 
-        return targetChannelMono
-                .flatMap(channel -> repostToChannel(event, poll, channel))
-                .switchIfEmpty(event.reply()
-                        .withEphemeral(true)
-                        .withContent("Destination must be a text-sendable channel."));
+        // Resolving the channel, fetching members and rendering the grid image can outlast Discord's
+        // 3 second window for a first response, so acknowledge before doing any of it.
+        return event.deferReply().withEphemeral(true)
+                .then(targetChannelMono
+                        .flatMap(channel -> repostToChannel(event, poll, channel).thenReturn("Poll reposted."))
+                        .defaultIfEmpty("Destination must be a text-sendable channel.")
+                        .onErrorResume(repostError -> {
+                            LOGGER.warn("Failed reposting poll {}", poll.getId(), repostError);
+                            return Mono.just("Failed to repost poll.");
+                        }))
+                .flatMap(event::editReply)
+                .then();
     }
 
     private Mono<Void> repostToChannel(ChatInputInteractionEvent event, Poll poll, MessageChannel channel) {
@@ -155,9 +162,7 @@ public class PollCommandHandler implements SlashCommandHandler {
                                 } catch (Exception e) {
                                     return Mono.error(e);
                                 }
-                                return event.reply()
-                                        .withEphemeral(true)
-                                        .withContent("Poll reposted.");
+                                return Mono.<Void>empty();
                             });
                         }));
     }

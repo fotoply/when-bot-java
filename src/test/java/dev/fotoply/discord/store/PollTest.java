@@ -79,4 +79,40 @@ class PollTest {
 
         assertThat(poll.getCreatedAt()).isEqualTo(now);
     }
+
+    @Test
+    void datesEveryoneCanAttend_whenNobodyVoted_isEmpty() {
+        Poll poll = new Poll("poll-h", "channel", "creator", List.of("2026-04-19"), null, 0L);
+
+        assertThat(poll.datesEveryoneCanAttend()).isEmpty();
+    }
+
+    @Test
+    void datesEveryoneCanAttend_listsOnlyRealDatesEveryVoterPicked() {
+        Poll poll = new Poll("poll-i", "channel", "creator", List.of("2026-04-19", "2026-04-20", "2026-04-21"), null, 0L);
+        poll.getSelections().get("2026-04-19").addAll(Set.of("a", "b"));
+        poll.getSelections().get("2026-04-20").add("a");
+        poll.getSelections().get("2026-04-21").addAll(Set.of("a", "b"));
+
+        assertThat(poll.datesEveryoneCanAttend()).containsExactly("2026-04-19", "2026-04-21");
+
+        // Someone who can make none of the dates means no date suits everyone.
+        poll.getSelections().get(Poll.NONE).add("c");
+        assertThat(poll.datesEveryoneCanAttend()).isEmpty();
+    }
+
+    @Test
+    void readyNotifiedDates_whenSetOrCleared_storesAnImmutableCopy() {
+        Poll poll = new Poll("poll-j", "channel", "creator", List.of("2026-04-19"), null, 0L);
+        List<String> dates = new java.util.ArrayList<>(List.of("2026-04-19"));
+
+        poll.setReadyNotifiedDates(dates);
+        dates.clear();
+
+        assertThat(poll.getReadyNotifiedDates()).containsExactly("2026-04-19");
+        assertThatThrownBy(() -> poll.getReadyNotifiedDates().add("x")).isInstanceOf(UnsupportedOperationException.class);
+
+        poll.setReadyNotifiedDates(null);
+        assertThat(poll.getReadyNotifiedDates()).isNull();
+    }
 }

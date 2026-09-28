@@ -59,13 +59,6 @@ public class ReadyNotificationService {
                 .flatMap(status -> {
                     if (!status.everyoneEligibleResponded()) {
                         cancelPending(pollId);
-                        if (poll.getReadyNotifiedAt() != null) {
-                            try {
-                                pollStore.setReadyNotifiedAt(pollId, null);
-                            } catch (Exception e) {
-                                LOGGER.warn("Failed clearing ready_notified_at for {}", pollId, e);
-                            }
-                        }
                         return Mono.empty();
                     }
 
@@ -75,7 +68,10 @@ public class ReadyNotificationService {
                             return Mono.empty();
                         }
 
-                        if (poll.getReadyNotifiedAt() != null) {
+                        if (alreadyNotified(poll)) {
+                            // Also drops a notification armed for an intermediate change that has
+                            // since been undone.
+                            cancelPending(pollId);
                             return Mono.empty();
                         }
 
@@ -96,7 +92,7 @@ public class ReadyNotificationService {
 
     protected Mono<Void> sendReadyIfStillValid(String pollId) {
         Poll poll = pollStore.findById(pollId).orElse(null);
-        if (poll == null || poll.isClosed()) {
+        if (poll == null || poll.isClosed() || alreadyNotified(poll)) {
             cancelPending(pollId);
             return Mono.empty();
         }
@@ -113,7 +109,7 @@ public class ReadyNotificationService {
                             .flatMap(channel -> channel.createMessage("All set <@" + poll.getCreatorId() + "> everyone has responded.").then())
                             .then(Mono.fromRunnable(() -> {
                                 try {
-                                    pollStore.setReadyNotifiedAt(pollId, System.currentTimeMillis());
+                                    pollStore.markReadyNotified(pollId, System.currentTimeMillis(), poll.datesEveryoneCanAttend());
                                 } catch (Exception e) {
                                     LOGGER.warn("Failed updating ready_notified_at for {}", pollId, e);
                                 }
@@ -125,6 +121,15 @@ public class ReadyNotificationService {
                         return Mono.empty();
                     });
                 });
+    }
+
+    /**
+     * The creator is told once that everyone has responded, and again only if the dates that suit
+     * everyone have changed since - not for every vote edit that leaves them as they were.
+     */
+    static boolean alreadyNotified(Poll poll) {
+        return poll.getReadyNotifiedAt() != null
+                && poll.datesEveryoneCanAttend().equals(poll.getReadyNotifiedDates());
     }
 
     @PreDestroy

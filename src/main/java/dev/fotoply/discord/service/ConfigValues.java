@@ -17,7 +17,7 @@ public final class ConfigValues {
         String raw = input.trim().toLowerCase(Locale.ROOT);
         try {
             if (raw.matches("\\d+")) {
-                return Long.parseLong(raw) * 60_000L;
+                return Math.multiplyExact(Long.parseLong(raw), 60_000L);
             }
             if (raw.matches("\\d+[smhd]")) {
                 long value = Long.parseLong(raw.substring(0, raw.length() - 1));
@@ -28,9 +28,10 @@ public final class ConfigValues {
                     case 'h' -> 3_600_000L;
                     default -> 86_400_000L;
                 };
-                return value * unitMillis;
+                return Math.multiplyExact(value, unitMillis);
             }
-        } catch (NumberFormatException _) {
+        } catch (NumberFormatException | ArithmeticException _) {
+            // Too many digits for a long, or a delay that no longer fits in a long once in millis.
             return null;
         }
         return null;

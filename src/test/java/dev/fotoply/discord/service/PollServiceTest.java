@@ -39,21 +39,50 @@ class PollServiceTest {
 
     @Test
     void startWhenSession_whenSessionAlreadyPaged_resetsPageBackToFirstAndReturnsSession() {
-        SessionStore.Session existing = sessionStore.getOrCreate("user-1");
+        SessionStore.Session existing = sessionStore.getOrCreate("user-1", "channel-1");
         existing.setFirstDateStartIndex(23);
         existing.setRoleIds(Set.of("stale-role"));
 
-        SessionStore.Session started = service.startWhenSession("user-1", "role-1");
+        SessionStore.Session started = service.startWhenSession("user-1", "channel-1", "role-1");
 
         assertThat(started).isSameAs(existing);
         assertThat(started.getFirstDateStartIndex()).isZero();
         assertThat(started.getRoleIds()).containsExactly("role-1");
     }
 
+    /**
+     * A first date left over from an abandoned setup would otherwise pair with whatever last date gets
+     * picked next, for instance from a still-visible older setup message.
+     */
+    @Test
+    void startWhenSession_whenPreviousSetupChoseAFirstDate_forgetsIt() {
+        service.getOrCreateWhenSession("user-1", "channel-1").setFirstDate("2026-01-01");
+
+        SessionStore.Session fresh = service.startWhenSession("user-1", "channel-1", null);
+
+        assertThat(fresh.getFirstDate()).isNull();
+    }
+
+    @Test
+    void whenSession_whenSameUserSetsUpInTwoChannels_keepsTheSetupsApart() {
+        service.startWhenSession("user-1", "channel-a", "role-a");
+        service.startWhenSession("user-1", "channel-b", null);
+        service.getOrCreateWhenSession("user-1", "channel-a").setFirstDate("2026-01-01");
+
+        assertThat(service.findWhenSession("user-1", "channel-a").getRoleIds()).containsExactly("role-a");
+        assertThat(service.findWhenSession("user-1", "channel-b").getRoleIds()).isEmpty();
+        assertThat(service.findWhenSession("user-1", "channel-b").getFirstDate()).isNull();
+
+        service.clearWhenSession("user-1", "channel-a");
+
+        assertThat(service.findWhenSession("user-1", "channel-a")).isNull();
+        assertThat(service.findWhenSession("user-1", "channel-b")).isNotNull();
+    }
+
     @Test
     void startWhenSession_whenRoleIdBlankOrNull_leavesRoleSelectionEmpty() {
-        assertThat(service.startWhenSession("user-blank", "  ").getRoleIds()).isEmpty();
-        assertThat(service.startWhenSession("user-null", null).getRoleIds()).isEmpty();
+        assertThat(service.startWhenSession("user-blank", "channel", "  ").getRoleIds()).isEmpty();
+        assertThat(service.startWhenSession("user-null", "channel", null).getRoleIds()).isEmpty();
     }
 
     @Test

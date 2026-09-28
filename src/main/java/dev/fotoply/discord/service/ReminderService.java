@@ -19,9 +19,7 @@ import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.LocalTime;
-import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -33,6 +31,9 @@ public class ReminderService {
 
     /** Guard rail for a single poll's reminder work, so one wedged channel cannot stall the sweep. */
     private static final Duration PER_POLL_TIMEOUT = Duration.ofSeconds(60);
+
+    /** Half of the hourly sweep period; see {@link #isDue}. */
+    static final long SWEEP_TOLERANCE_MS = 30 * 60_000L;
 
     private final GatewayDiscordClient client;
     private final PollStore pollStore;
@@ -59,7 +60,10 @@ public class ReminderService {
                 return true;
             }
             long intervalMs = Math.max(1, intervalHours) * 3_600_000L;
-            return now.toEpochMilli() - lastSentEpochMs >= intervalMs;
+            // lastSent is stamped after the poll's REST work, so the next sweep can reach the same poll
+            // a little sooner and find the interval not quite elapsed. Sweeps are hourly, so anything
+            // within half a sweep of the interval belongs to this sweep rather than the next one.
+            return now.toEpochMilli() - lastSentEpochMs >= intervalMs - SWEEP_TOLERANCE_MS;
         }
 
         String slot = currentSlot(intervalHours, startTime, now);
@@ -71,24 +75,18 @@ public class ReminderService {
 
     static String currentSlot(int intervalHours, String startTime, Instant now) {
         try {
-            LocalTime anchorTime = LocalTime.parse(startTime);
-            LocalDate date = LocalDate.ofInstant(now, ZoneOffset.UTC);
+            // Slots are laid out from one fixed anchor (the start time on the epoch day) rather than from
+            // today's start time. Re-anchoring every day would turn any interval of 24h or more into a
+            // daily reminder, and leave a short uneven gap around midnight for intervals that do not
+            // divide 24.
+            long anchor = LocalTime.parse(startTime).toSecondOfDay() * 1_000L;
             long nowEpoch = now.toEpochMilli();
-            long anchor = date.atTime(anchorTime).toInstant(ZoneOffset.UTC).toEpochMilli();
             long interval = Math.max(1, intervalHours) * 3_600_000L;
-            long delta = nowEpoch - anchor;
-            if (delta < 0) {
-                long stepsBack = ((-delta) + interval - 1) / interval;
-                anchor -= stepsBack * interval;
-                delta = nowEpoch - anchor;
-            }
-            long stepsForward = delta / interval;
-            anchor += stepsForward * interval;
-            long distance = nowEpoch - anchor;
-            if (distance >= 3_600_000L) {
+            long slot = anchor + Math.floorDiv(nowEpoch - anchor, interval) * interval;
+            if (nowEpoch - slot >= 3_600_000L) {
                 return null;
             }
-            return Long.toString(anchor);
+            return Long.toString(slot);
         } catch (Exception parseError) {
             LOGGER.warn("Invalid reminder startTime '{}' for intervalHours {}", startTime, intervalHours, parseError);
             return null;

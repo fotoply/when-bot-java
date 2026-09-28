@@ -60,7 +60,7 @@ class PollStoreTest {
             store.setMessageAndChannel(pollId, "channel-2", "message-1");
             store.setViewMode(pollId, Poll.ViewMode.GRID);
             store.setReminderMessageId(pollId, "reminder-1");
-            store.setReadyNotifiedAt(pollId, 12345L);
+            store.markReadyNotified(pollId, 12345L, List.of());
             assertThat(store.closePoll(pollId)).isTrue();
             assertThat(store.reopenPoll(pollId)).isTrue();
             assertThat(store.openPolls()).extracting(Poll::getId).contains(pollId);
@@ -329,7 +329,7 @@ class PollStoreTest {
             store.setMessageAndChannel("missing", "ch", "msg");
             store.setViewMode("missing", Poll.ViewMode.GRID);
             store.setReminderMessageId("missing", "rem");
-            store.setReadyNotifiedAt("missing", 1L);
+            store.markReadyNotified("missing", 1L, List.of());
             store.deletePoll("missing");
         }
     }
@@ -457,24 +457,6 @@ class PollStoreTest {
     }
 
     // ---------------------------------------------------------------- persistence edge cases
-
-    @Test
-    void pollPersistence_setReadyNotifiedAt_whenNullValueProvided_persistsNullAcrossReload() throws Exception {
-        Path db = tempDir.resolve("ready-null.db");
-        String pollId;
-
-        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
-            pollId = poll.getId();
-            store.setReadyNotifiedAt(pollId, 999L);
-            assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedAt()).isEqualTo(999L);
-            store.setReadyNotifiedAt(pollId, null);
-        }
-
-        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
-            assertThat(reloaded.findById(pollId).orElseThrow().getReadyNotifiedAt()).isNull();
-        }
-    }
 
     @Test
     void pollPersistence_setReminderMessageId_whenCleared_persistsNullAcrossReload() throws Exception {
@@ -621,7 +603,7 @@ class PollStoreTest {
             store.toggleVote(grid.getId(), "2026-04-19", "voter-2");
             store.toggleVote(list.getId(), "2026-05-01", "voter-3");
             // Set after voting: a vote resets this marker.
-            store.setReadyNotifiedAt(grid.getId(), 7777L);
+            store.markReadyNotified(grid.getId(), 7777L, List.of());
 
             Poll loadedGrid = byId(store.openPolls(), grid.getId());
             Poll loadedList = byId(store.openPolls(), list.getId());
@@ -643,45 +625,85 @@ class PollStoreTest {
     // ---------------------------------------------------------------- ready-notification state
 
     @Test
-    void readyNotification_setReadyNotifiedAt_whenClearedWithNull_persistsAsUnset() throws Exception {
-        Path db = tempDir.resolve("ready-clear.db");
+    void readyNotification_markReadyNotified_whenReloaded_keepsTimestampAndCommonDates() throws Exception {
+        Path db = tempDir.resolve("ready-mark.db");
+        String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
-            store.setReadyNotifiedAt(poll.getId(), 4242L);
-            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isEqualTo(4242L);
+            pollId = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20"), null).getId();
+            store.markReadyNotified(pollId, 4242L, List.of("2026-04-20"));
 
-            store.setReadyNotifiedAt(poll.getId(), null);
+            Poll found = store.findById(pollId).orElseThrow();
+            assertThat(found.getReadyNotifiedAt()).isEqualTo(4242L);
+            assertThat(found.getReadyNotifiedDates()).containsExactly("2026-04-20");
+        }
 
-            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isNull();
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            Poll listed = byId(reloaded.openPolls(), pollId);
+            assertThat(listed.getReadyNotifiedAt()).isEqualTo(4242L);
+            assertThat(listed.getReadyNotifiedDates()).containsExactly("2026-04-20");
         }
     }
 
     @Test
-    void readyNotification_toggleVote_whenVoteChanges_resetsTheReadyNotificationMarker() throws Exception {
-        Path db = tempDir.resolve("ready-reset-toggle-vote.db");
+    void readyNotification_newPoll_hasNoNotifiedDates() throws Exception {
+        try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("ready-fresh.db"))) {
+            String pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
 
-        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
-            store.setReadyNotifiedAt(poll.getId(), 4242L);
+            assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedDates()).isNull();
+            assertThat(byId(store.openPolls(), pollId).getReadyNotifiedDates()).isNull();
+        }
+    }
 
-            assertThat(store.toggleVote(poll.getId(), "2026-04-19", "u1")).isTrue();
+    /**
+     * Whether a vote edit is worth a fresh "all set" message is decided by comparing the common dates
+     * against the ones the creator was told about, so the store must not wipe that record on each vote.
+     */
+    @Test
+    void readyNotification_toggleVote_whenVoteChanges_keepsTheReadyNotificationRecord() throws Exception {
+        try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("ready-keep-toggle-vote.db"))) {
+            Poll poll = store.createPoll("channel", "creator", List.of("2026-01-01", "2026-01-02"), Set.of());
+            store.toggleVote(poll.getId(), "2026-01-01", "u1");
+            store.markReadyNotified(poll.getId(), 123L, List.of("2026-01-01"));
 
-            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isNull();
+            assertThat(store.toggleVote(poll.getId(), "2026-01-02", "u1")).isTrue();
+
+            Poll reloaded = store.findById(poll.getId()).orElseThrow();
+            assertThat(reloaded.getReadyNotifiedAt()).isEqualTo(123L);
+            assertThat(reloaded.getReadyNotifiedDates()).containsExactly("2026-01-01");
         }
     }
 
     @Test
-    void readyNotification_toggleAll_whenSelectionChanges_resetsTheReadyNotificationMarker() throws Exception {
-        Path db = tempDir.resolve("ready-reset-toggle-all.db");
-
-        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+    void readyNotification_toggleAll_whenSelectionChanges_keepsTheReadyNotificationRecord() throws Exception {
+        try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("ready-keep-toggle-all.db"))) {
             Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20"), null);
-            store.setReadyNotifiedAt(poll.getId(), 4242L);
+            store.markReadyNotified(poll.getId(), 4242L, List.of());
 
             assertThat(store.toggleAll(poll.getId(), "u1")).isTrue();
 
-            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isNull();
+            assertThat(store.findById(poll.getId()).orElseThrow().getReadyNotifiedAt()).isEqualTo(4242L);
+        }
+    }
+
+    @Test
+    void readyNotification_whenStoredDatesAreNotValidJson_loadsThemAsUnknown() throws Exception {
+        Path db = tempDir.resolve("ready-bad-json.db");
+        String pollId;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+            store.markReadyNotified(pollId, 4242L, List.of("2026-04-19"));
+        }
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("UPDATE polls SET ready_notified_dates = 'not json' WHERE id = '" + pollId + "'");
+        }
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedDates()).isNull();
+            assertThat(byId(store.openPolls(), pollId).getReadyNotifiedDates()).isNull();
         }
     }
 
@@ -758,7 +780,7 @@ class PollStoreTest {
 
             try {
                 store.inTransaction(() -> {
-                    store.setReadyNotifiedAt(poll.getId(), 4242L);
+                    store.markReadyNotified(poll.getId(), 4242L, List.of());
                     store.setMessageAndChannel(poll.getId(), "channel-2", "message-1");
                     throw new IllegalStateException("boom");
                 });
@@ -783,7 +805,7 @@ class PollStoreTest {
             pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
 
             store.inTransaction(() -> {
-                store.setReadyNotifiedAt(pollId, 4242L);
+                store.markReadyNotified(pollId, 4242L, List.of());
                 store.setMessageAndChannel(pollId, "channel-2", "message-1");
             });
         }
@@ -808,7 +830,7 @@ class PollStoreTest {
             String pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
 
             store.inTransaction(() -> {
-                store.setReadyNotifiedAt(pollId, 4242L);
+                store.markReadyNotified(pollId, 4242L, List.of());
 
                 assertThatThrownBy(() -> store.inTransaction(() -> {
                     throw new IllegalStateException("inner boom");
@@ -914,12 +936,12 @@ class PollStoreTest {
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
             pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
 
-            store.inTransaction(() -> store.inTransaction(() -> store.setReadyNotifiedAt(pollId, 4242L)));
+            store.inTransaction(() -> store.inTransaction(() -> store.markReadyNotified(pollId, 4242L, List.of())));
             assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedAt()).isEqualTo(4242L);
 
             try {
                 store.inTransaction(() -> {
-                    store.inTransaction(() -> store.setReadyNotifiedAt(pollId, 9999L));
+                    store.inTransaction(() -> store.markReadyNotified(pollId, 9999L, List.of()));
                     throw new IllegalStateException("outer boom");
                 });
                 throw new AssertionError("inTransaction should propagate the failure");

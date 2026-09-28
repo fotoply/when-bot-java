@@ -48,7 +48,8 @@ public class WhenSelectInteractionHandler {
 
     private Mono<Void> onWhenFirstSelect(SelectMenuInteractionEvent event) {
         String userId = event.getInteraction().getUser().getId().asString();
-        SessionStore.Session session = pollService.getOrCreateWhenSession(userId);
+        String channelId = event.getInteraction().getChannelId().asString();
+        SessionStore.Session session = pollService.getOrCreateWhenSession(userId, channelId);
 
         if (event.getValues().isEmpty()) {
             return event.reply()
@@ -116,7 +117,8 @@ public class WhenSelectInteractionHandler {
 
     private Mono<Void> onWhenLastSelect(SelectMenuInteractionEvent event) {
         String userId = event.getInteraction().getUser().getId().asString();
-        SessionStore.Session session = pollService.findWhenSession(userId);
+        String sessionChannelId = event.getInteraction().getChannelId().asString();
+        SessionStore.Session session = pollService.findWhenSession(userId, sessionChannelId);
         if (session == null || session.getFirstDate() == null) {
             return event.reply()
                     .withEphemeral(true)
@@ -172,7 +174,7 @@ public class WhenSelectInteractionHandler {
                                         .flatMap(posted -> {
                                             try {
                                                 pollService.linkPollMessage(poll.getId(), channel.getId().asString(), posted.getId().asString());
-                                                pollService.clearWhenSession(userId);
+                                                pollService.clearWhenSession(userId, sessionChannelId);
                                                 pollService.recordPollActivity(poll.getId());
                                             } catch (Exception persistError) {
                                                 LOGGER.warn("Failed finalizing created poll {} for user {}", poll.getId(), userId, persistError);

@@ -9,13 +9,18 @@ import discord4j.core.object.command.ApplicationCommandInteractionOption;
 import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
 import discord4j.core.object.entity.PartialMember;
 import discord4j.rest.util.PermissionSet;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
 import java.util.Optional;
 
 @Component
 public class ConfigCommandHandler implements SlashCommandHandler {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(ConfigCommandHandler.class);
 
     private final ConfigService configService;
     private final PermissionService permissionService;
@@ -75,18 +80,23 @@ public class ConfigCommandHandler implements SlashCommandHandler {
         };
     }
 
+    /**
+     * A refresh is a chain of blocking REST calls (list, delete, bulk overwrite) that can take longer
+     * than Discord's 3 second window for a first response, so the reply is deferred and the work runs
+     * off the event thread.
+     */
     private Mono<Void> handleRefreshCommands(ChatInputInteractionEvent event) {
-        try {
-            GlobalCommandRegistrar.RefreshCommandsResult result = globalCommandRegistrar.refreshCommands();
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Commands refreshed (" + result.scope() + "). Deleted: "
-                            + result.deletedCount() + ", synced: " + result.syncedCount() + ".");
-        } catch (Exception e) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Failed to refresh commands. Check logs for details.");
-        }
+        return event.deferReply().withEphemeral(true)
+                .then(Mono.fromCallable(globalCommandRegistrar::refreshCommands)
+                        .subscribeOn(Schedulers.boundedElastic())
+                        .map(result -> "Commands refreshed (" + result.scope() + "). Deleted: "
+                                + result.deletedCount() + ", synced: " + result.syncedCount() + ".")
+                        .onErrorResume(refreshError -> {
+                            LOGGER.warn("Failed refreshing commands", refreshError);
+                            return Mono.just("Failed to refresh commands. Check logs for details.");
+                        }))
+                .flatMap(event::editReply)
+                .then();
     }
 
     private Mono<Void> handleRemindersConfig(ChatInputInteractionEvent event, String guildId, String channelId,

@@ -158,10 +158,7 @@ public class PollInteractionHandler {
                     .withContent("Selected message is not a poll.");
         }
         if (!poll.isClosed()) {
-            return pollUpdateBatchService.flushNow(poll.getId())
-                    .then(event.reply()
-                            .withEphemeral(true)
-                            .withContent("Poll is already open. Poll message refreshed."));
+            return refreshThenAnswer(event, poll.getId(), "Poll is already open. Poll message refreshed.");
         }
 
         try {
@@ -172,10 +169,19 @@ public class PollInteractionHandler {
                     .withContent("Failed to reopen poll.");
         }
 
-        return pollUpdateBatchService.flushNow(poll.getId())
-                .then(event.reply()
-                        .withEphemeral(true)
-                        .withContent("Poll reopened."));
+        return refreshThenAnswer(event, poll.getId(), "Poll reopened.");
+    }
+
+    /**
+     * Refreshing the poll message can mean fetching members, downloading avatars and rendering the
+     * grid, which easily outlasts Discord's 3 second window for a first response. Acknowledge first.
+     */
+    private @NonNull Mono<Void> refreshThenAnswer(@NonNull MessageInteractionEvent event, @NonNull String pollId,
+                                                  @NonNull String answer) {
+        return event.deferReply().withEphemeral(true)
+                .then(Mono.defer(() -> pollUpdateBatchService.flushNow(pollId)))
+                .then(Mono.defer(() -> event.editReply(answer)))
+                .then();
     }
 
     private @NonNull Mono<Void> handleCloseWithPermissions(@NonNull ButtonInteractionEvent event,
