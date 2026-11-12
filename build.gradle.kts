@@ -52,6 +52,11 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // Tests for known, not yet fixed issues are @Disabled("Known issue: ..."). To see them fail,
+    // run them anyway: ./gradlew test -PrunDisabled
+    if (project.hasProperty("runDisabled")) {
+        systemProperty("junit.jupiter.conditions.deactivate", "org.junit.*DisabledCondition")
+    }
     finalizedBy(tasks.jacocoTestReport)
 }
 

@@ -4,12 +4,12 @@ import org.jspecify.annotations.Nullable;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 public final class DateUtil {
     private static final DateTimeFormatter ISO = DateTimeFormatter.ISO_LOCAL_DATE;
@@ -20,74 +20,67 @@ public final class DateUtil {
     private DateUtil() {
     }
 
-    public static boolean isValidIsoDate(@Nullable String value) {
+    /** The date {@code value} spells in ISO form (yyyy-MM-dd), or empty when it is not one. The one way text becomes a date. */
+    public static Optional<LocalDate> parseIso(@Nullable String value) {
         if (value == null || value.isBlank()) {
-            return false;
+            return Optional.empty();
         }
         try {
-            LocalDate.parse(value, ISO);
-            return true;
+            return Optional.of(LocalDate.parse(value, ISO));
         } catch (DateTimeParseException _) {
-            return false;
+            return Optional.empty();
         }
     }
 
-    public static List<String> buildInclusiveRange(String firstIso, String lastIso) {
-        LocalDate first = LocalDate.parse(firstIso, ISO);
-        LocalDate last = LocalDate.parse(lastIso, ISO);
-        if (last.isBefore(first)) {
-            return List.of();
-        }
-        List<String> out = new ArrayList<>();
+    /** The ISO form (yyyy-MM-dd) of {@code date}; the inverse of {@link #parseIso}. */
+    public static String formatIso(LocalDate date) {
+        return date.format(ISO);
+    }
+
+    public static List<LocalDate> buildInclusiveRange(LocalDate first, LocalDate last) {
+        List<LocalDate> out = new ArrayList<>();
         LocalDate cursor = first;
         while (!cursor.isAfter(last)) {
-            out.add(cursor.format(ISO));
+            out.add(cursor);
             cursor = cursor.plusDays(1);
         }
         return out;
     }
 
-    public static List<String> nextUtcDates(int days) {
-        LocalDate todayUtc = LocalDate.now(ZoneOffset.UTC);
-        List<String> out = new ArrayList<>(Math.max(0, days));
+    public static List<LocalDate> nextUtcDates(LocalDate todayUtc, int days) {
+        List<LocalDate> out = new ArrayList<>(Math.max(0, days));
         for (int i = 0; i < days; i++) {
-            out.add(todayUtc.plusDays(i).format(ISO));
+            out.add(todayUtc.plusDays(i));
         }
         return out;
     }
 
     /** Friday, Saturday and Sunday count as the weekend. */
-    public static boolean isWeekend(String iso) {
-        DayOfWeek day = LocalDate.parse(iso, ISO).getDayOfWeek();
+    public static boolean isWeekend(LocalDate date) {
+        DayOfWeek day = date.getDayOfWeek();
         return day == DayOfWeek.FRIDAY || day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY;
     }
 
-    /** The ISO dates in {@code dates} that fall on a {@link #isWeekend weekend}, order kept. */
-    public static List<String> weekendsOnly(List<String> dates) {
+    /** The dates in {@code dates} that fall on a {@link #isWeekend weekend}, order kept. */
+    public static List<LocalDate> weekendsOnly(List<LocalDate> dates) {
         return dates.stream().filter(DateUtil::isWeekend).toList();
     }
 
-    /**
-     * True when {@code previous} and {@code next} are both dates and at least one calendar day lies
-     * between them, i.e. the poll skips dates there. Anything that is not a date never forms a gap.
-     */
-    public static boolean isGapBetween(@Nullable String previous, @Nullable String next) {
-        if (!isValidIsoDate(previous) || !isValidIsoDate(next)) {
-            return false;
-        }
-        return LocalDate.parse(previous, ISO).plusDays(1).isBefore(LocalDate.parse(next, ISO));
+    /** True when at least one calendar day lies between {@code previous} and {@code next}, i.e. the poll skips dates there. */
+    public static boolean isGapBetween(LocalDate previous, LocalDate next) {
+        return previous.plusDays(1).isBefore(next);
     }
 
-    public static String label(String iso) {
-        return LocalDate.parse(iso, ISO).format(LABEL);
+    public static String label(LocalDate date) {
+        return date.format(LABEL);
     }
 
     public static String dayShort(LocalDate date) {
         return date.format(DAY_SHORT);
     }
 
-    public static String dayMonthLabel(String iso) {
-        return LocalDate.parse(iso, ISO).format(DAY_MONTH_LABEL);
+    public static String dayMonthLabel(LocalDate date) {
+        return date.format(DAY_MONTH_LABEL);
     }
 }
 

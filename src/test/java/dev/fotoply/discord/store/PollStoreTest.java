@@ -1,5 +1,8 @@
 package dev.fotoply.discord.store;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
+import java.nio.file.Files;
+import org.junit.jupiter.api.Disabled;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.fotoply.discord.ChannelConfigKeys;
 import org.junit.jupiter.api.Test;
@@ -9,6 +12,7 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -20,6 +24,8 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static dev.fotoply.discord.TestDates.dates;
+import static dev.fotoply.discord.TestDates.date;
 
 /** Behaviour of {@link PollStore}; schema/migration concerns live in PollStoreMigrationTest. */
 class PollStoreTest {
@@ -30,17 +36,18 @@ class PollStoreTest {
     // ---------------------------------------------------------------- lifecycle
 
     @Test
-    void pollLifecycle_createPoll_whenValidInputsProvided_initializesIdentityMetadataAndSyntheticNone() throws Exception {
+    void pollLifecycle_createPoll_whenValidInputsProvided_initializesIdentityAndMetadata() throws Exception {
         Path db = tempDir.resolve("create.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-a", "creator-a", List.of("2026-04-19", "2026-04-20"), Set.of("role-1"));
+            Poll poll = store.createPoll("channel-a", "creator-a", dates("2026-04-19", "2026-04-20"), Set.of("role-1"));
 
             assertThat(poll.getId()).isNotBlank();
             assertThat(poll.getCreatorId()).isEqualTo("creator-a");
             assertThat(poll.getChannelId()).isEqualTo("channel-a");
-            assertThat(poll.getDates()).contains("2026-04-19", "2026-04-20", Poll.NONE);
-            assertThat(poll.getSelections()).containsKeys("2026-04-19", "2026-04-20", Poll.NONE);
+            assertThat(poll.getDates()).containsExactly(date("2026-04-19"), date("2026-04-20"));
+            assertThat(poll.votersFor(date("2026-04-19"))).isEmpty();
+            assertThat(poll.getNoneVoters()).isEmpty();
             assertThat(poll.getViewMode()).isEqualTo(Poll.ViewMode.LIST);
             assertThat(poll.isClosed()).isFalse();
             assertThat(poll.getRoleIds()).containsExactly("role-1");
@@ -53,10 +60,10 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-1", "creator", List.of("2026-04-19"), Set.of("r1", "r2"));
+            Poll poll = store.createPoll("channel-1", "creator", dates("2026-04-19"), Set.of("r1", "r2"));
             pollId = poll.getId();
 
-            store.toggleVote(pollId, "2026-04-19", "u1");
+            store.toggleVote(pollId, date("2026-04-19"), "u1");
             store.setMessageAndChannel(pollId, "channel-2", "message-1");
             store.setViewMode(pollId, Poll.ViewMode.GRID);
             store.setReminderMessageId(pollId, "reminder-1");
@@ -73,7 +80,7 @@ class PollStoreTest {
             assertThat(hydrated.getViewMode()).isEqualTo(Poll.ViewMode.GRID);
             assertThat(hydrated.getReminderMessageId()).isEqualTo("reminder-1");
             assertThat(hydrated.getReadyNotifiedAt()).isEqualTo(12345L);
-            assertThat(hydrated.getSelections().get("2026-04-19")).contains("u1");
+            assertThat(hydrated.votersFor(date("2026-04-19"))).contains("u1");
             assertThat(hydrated.getRoleIds()).containsExactlyInAnyOrder("r1", "r2");
 
             assertThat(reloaded.closePoll(pollId)).isTrue();
@@ -88,7 +95,7 @@ class PollStoreTest {
         Path db = tempDir.resolve("close-reopen-guards.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
 
             assertThat(store.closePoll("missing-poll")).isFalse();
             assertThat(store.reopenPoll("missing-poll")).isFalse();
@@ -106,7 +113,7 @@ class PollStoreTest {
         Path db = tempDir.resolve("view-mode.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
 
             store.setViewMode(poll.getId(), Poll.ViewMode.GRID);
             assertThat(store.findById(poll.getId()).orElseThrow().getViewMode()).isEqualTo(Poll.ViewMode.GRID);
@@ -116,22 +123,55 @@ class PollStoreTest {
         }
     }
 
+    /** Existing databases are read without migration, so what is written must stay exactly what older builds wrote. */
+    @Test
+    void pollStorage_whenDatesVotesAndReadyDatesWritten_usesIsoTextAndTheNoneMarker() throws Exception {
+        Path db = tempDir.resolve("stored-format.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-20", "2026-04-19"), null);
+            store.toggleVote(poll.getId(), date("2026-04-19"), "u1");
+            store.toggleNone(poll.getId(), "u2");
+            store.markReadyNotified(poll.getId(), 1L, dates("2026-04-19", "2026-04-20"));
+
+            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+                 Statement stmt = conn.createStatement()) {
+                assertThat(column(stmt, "SELECT date FROM poll_dates ORDER BY date"))
+                        .containsExactly("2026-04-19", "2026-04-20", "__none__");
+                assertThat(column(stmt, "SELECT date || ':' || user_id FROM poll_votes ORDER BY date"))
+                        .containsExactly("2026-04-19:u1", "__none__:u2");
+                assertThat(column(stmt, "SELECT ready_notified_dates FROM polls"))
+                        .containsExactly("[\"2026-04-19\",\"2026-04-20\"]");
+            }
+        }
+    }
+
+    private static List<String> column(Statement stmt, String sql) throws Exception {
+        List<String> values = new java.util.ArrayList<>();
+        try (java.sql.ResultSet rs = stmt.executeQuery(sql)) {
+            while (rs.next()) {
+                values.add(rs.getString(1));
+            }
+        }
+        return values;
+    }
+
     @Test
     void pollWorkflow_createVoteCloseReopenReload_whenRealisticFlowExecuted_persistsExpectedState() throws Exception {
         Path db = tempDir.resolve("workflow.db");
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-a", "creator-a", List.of("2026-04-19", "2026-04-20"), Set.of("role-1"));
+            Poll poll = store.createPoll("channel-a", "creator-a", dates("2026-04-19", "2026-04-20"), Set.of("role-1"));
             pollId = poll.getId();
 
-            assertThat(store.toggleVote(pollId, "2026-04-19", "u1")).isTrue();
-            assertThat(store.toggleVote(pollId, Poll.NONE, "u2")).isTrue();
-            assertThat(store.toggleVote(pollId, "2026-04-20", "u2")).isTrue();
+            assertThat(store.toggleVote(pollId, date("2026-04-19"), "u1")).isTrue();
+            assertThat(store.toggleNone(pollId, "u2")).isTrue();
+            assertThat(store.toggleVote(pollId, date("2026-04-20"), "u2")).isTrue();
 
             store.setMessageAndChannel(pollId, "channel-b", "message-1");
             assertThat(store.closePoll(pollId)).isTrue();
-            assertThat(store.toggleVote(pollId, "2026-04-19", "u3")).isFalse();
+            assertThat(store.toggleVote(pollId, date("2026-04-19"), "u3")).isFalse();
             assertThat(store.reopenPoll(pollId)).isTrue();
             assertThat(store.toggleAll(pollId, "u3")).isTrue();
         }
@@ -143,9 +183,9 @@ class PollStoreTest {
             assertThat(hydrated.getChannelId()).isEqualTo("channel-b");
             assertThat(hydrated.getMessageId()).isEqualTo("message-1");
             assertThat(hydrated.getRoleIds()).containsExactly("role-1");
-            assertThat(hydrated.getSelections().get("2026-04-19")).contains("u1", "u3");
-            assertThat(hydrated.getSelections().get("2026-04-20")).contains("u2", "u3");
-            assertThat(hydrated.getSelections().get(Poll.NONE)).doesNotContain("u2", "u3");
+            assertThat(hydrated.votersFor(date("2026-04-19"))).contains("u1", "u3");
+            assertThat(hydrated.votersFor(date("2026-04-20"))).contains("u2", "u3");
+            assertThat(hydrated.getNoneVoters()).doesNotContain("u2", "u3");
         }
     }
 
@@ -156,19 +196,19 @@ class PollStoreTest {
         Path db = tempDir.resolve("toggle-vote.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19", "2026-04-20"), null);
 
-            assertThat(store.toggleVote(poll.getId(), "2026-04-19", "u1")).isTrue();
-            assertThat(store.toggleVote(poll.getId(), Poll.NONE, "u1")).isTrue();
+            assertThat(store.toggleVote(poll.getId(), date("2026-04-19"), "u1")).isTrue();
+            assertThat(store.toggleNone(poll.getId(), "u1")).isTrue();
 
             Poll updated = store.findById(poll.getId()).orElseThrow();
-            assertThat(updated.getSelections().get(Poll.NONE)).contains("u1");
-            assertThat(updated.getSelections().get("2026-04-19")).doesNotContain("u1");
+            assertThat(updated.getNoneVoters()).contains("u1");
+            assertThat(updated.votersFor(date("2026-04-19"))).doesNotContain("u1");
 
-            assertThat(store.toggleVote(poll.getId(), "2026-04-20", "u1")).isTrue();
+            assertThat(store.toggleVote(poll.getId(), date("2026-04-20"), "u1")).isTrue();
             Poll afterSecondToggle = store.findById(poll.getId()).orElseThrow();
-            assertThat(afterSecondToggle.getSelections().get("2026-04-20")).contains("u1");
-            assertThat(afterSecondToggle.getSelections().get(Poll.NONE)).doesNotContain("u1");
+            assertThat(afterSecondToggle.votersFor(date("2026-04-20"))).contains("u1");
+            assertThat(afterSecondToggle.getNoneVoters()).doesNotContain("u1");
         }
     }
 
@@ -177,13 +217,13 @@ class PollStoreTest {
         Path db = tempDir.resolve("toggle-off.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
 
-            store.toggleVote(poll.getId(), "2026-04-19", "user-1");
-            assertThat(store.findById(poll.getId()).orElseThrow().getSelections().get("2026-04-19")).contains("user-1");
+            store.toggleVote(poll.getId(), date("2026-04-19"), "user-1");
+            assertThat(store.findById(poll.getId()).orElseThrow().votersFor(date("2026-04-19"))).contains("user-1");
 
-            store.toggleVote(poll.getId(), "2026-04-19", "user-1");
-            assertThat(store.findById(poll.getId()).orElseThrow().getSelections().get("2026-04-19")).doesNotContain("user-1");
+            store.toggleVote(poll.getId(), date("2026-04-19"), "user-1");
+            assertThat(store.findById(poll.getId()).orElseThrow().votersFor(date("2026-04-19"))).doesNotContain("user-1");
         }
     }
 
@@ -192,21 +232,21 @@ class PollStoreTest {
         Path db = tempDir.resolve("toggle-all.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20", "2026-04-21"), null);
-            store.toggleVote(poll.getId(), Poll.NONE, "u1");
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19", "2026-04-20", "2026-04-21"), null);
+            store.toggleNone(poll.getId(), "u1");
 
             assertThat(store.toggleAll(poll.getId(), "u1")).isTrue();
             Poll afterSelectAll = store.findById(poll.getId()).orElseThrow();
-            assertThat(afterSelectAll.getSelections().get(Poll.NONE)).doesNotContain("u1");
-            assertThat(afterSelectAll.getSelections().get("2026-04-19")).contains("u1");
-            assertThat(afterSelectAll.getSelections().get("2026-04-20")).contains("u1");
-            assertThat(afterSelectAll.getSelections().get("2026-04-21")).contains("u1");
+            assertThat(afterSelectAll.getNoneVoters()).doesNotContain("u1");
+            assertThat(afterSelectAll.votersFor(date("2026-04-19"))).contains("u1");
+            assertThat(afterSelectAll.votersFor(date("2026-04-20"))).contains("u1");
+            assertThat(afterSelectAll.votersFor(date("2026-04-21"))).contains("u1");
 
             assertThat(store.toggleAll(poll.getId(), "u1")).isTrue();
             Poll afterDeselectAll = store.findById(poll.getId()).orElseThrow();
-            assertThat(afterDeselectAll.getSelections().get("2026-04-19")).doesNotContain("u1");
-            assertThat(afterDeselectAll.getSelections().get("2026-04-20")).doesNotContain("u1");
-            assertThat(afterDeselectAll.getSelections().get("2026-04-21")).doesNotContain("u1");
+            assertThat(afterDeselectAll.votersFor(date("2026-04-19"))).doesNotContain("u1");
+            assertThat(afterDeselectAll.votersFor(date("2026-04-20"))).doesNotContain("u1");
+            assertThat(afterDeselectAll.votersFor(date("2026-04-21"))).doesNotContain("u1");
         }
     }
 
@@ -215,17 +255,17 @@ class PollStoreTest {
         Path db = tempDir.resolve("all-dates-selected.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-1", "creator-1", List.of("2026-04-19", "2026-04-20", "2026-04-21"), null);
+            Poll poll = store.createPoll("channel-1", "creator-1", dates("2026-04-19", "2026-04-20", "2026-04-21"), null);
 
-            store.toggleVote(poll.getId(), "2026-04-19", "user-1");
-            store.toggleVote(poll.getId(), "2026-04-20", "user-1");
+            store.toggleVote(poll.getId(), date("2026-04-19"), "user-1");
+            store.toggleVote(poll.getId(), date("2026-04-20"), "user-1");
 
             store.toggleAll(poll.getId(), "user-1");
 
             Poll updated = store.findById(poll.getId()).orElseThrow();
-            assertThat(updated.getSelections().get("2026-04-19")).contains("user-1");
-            assertThat(updated.getSelections().get("2026-04-20")).contains("user-1");
-            assertThat(updated.getSelections().get("2026-04-21")).contains("user-1");
+            assertThat(updated.votersFor(date("2026-04-19"))).contains("user-1");
+            assertThat(updated.votersFor(date("2026-04-20"))).contains("user-1");
+            assertThat(updated.votersFor(date("2026-04-21"))).contains("user-1");
         }
     }
 
@@ -235,14 +275,14 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
             pollId = poll.getId();
-            assertThat(store.toggleVote(pollId, "2026-04-19", "u1")).isTrue();
+            assertThat(store.toggleVote(pollId, date("2026-04-19"), "u1")).isTrue();
         }
 
         try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
             Poll poll = reloaded.findById(pollId).orElseThrow();
-            assertThat(poll.getSelections().get("2026-04-19")).contains("u1");
+            assertThat(poll.votersFor(date("2026-04-19"))).contains("u1");
         }
     }
 
@@ -253,14 +293,14 @@ class PollStoreTest {
         int toggleCount = 25;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
             pollId = poll.getId();
 
             ExecutorService pool = Executors.newFixedThreadPool(8);
             try {
                 List<Future<Boolean>> futures = new ArrayList<>();
                 for (int i = 0; i < toggleCount; i++) {
-                    futures.add(pool.submit(() -> store.toggleVote(pollId, "2026-04-19", "u1")));
+                    futures.add(pool.submit(() -> store.toggleVote(pollId, date("2026-04-19"), "u1")));
                 }
 
                 for (Future<Boolean> future : futures) {
@@ -273,7 +313,7 @@ class PollStoreTest {
 
         try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
             Poll poll = reloaded.findById(pollId).orElseThrow();
-            assertThat(poll.getSelections().get("2026-04-19")).contains("u1");
+            assertThat(poll.votersFor(date("2026-04-19"))).contains("u1");
         }
     }
 
@@ -282,19 +322,19 @@ class PollStoreTest {
         Path db = tempDir.resolve("multi-poll-dates.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll1 = store.createPoll("channel-1", "creator-1", List.of("2026-04-19", "2026-04-20"), null);
-            Poll poll2 = store.createPoll("channel-2", "creator-2", List.of("2026-04-19", "2026-04-20"), null);
+            Poll poll1 = store.createPoll("channel-1", "creator-1", dates("2026-04-19", "2026-04-20"), null);
+            Poll poll2 = store.createPoll("channel-2", "creator-2", dates("2026-04-19", "2026-04-20"), null);
 
-            store.toggleVote(poll1.getId(), "2026-04-19", "user-1");
-            store.toggleVote(poll2.getId(), "2026-04-20", "user-1");
+            store.toggleVote(poll1.getId(), date("2026-04-19"), "user-1");
+            store.toggleVote(poll2.getId(), date("2026-04-20"), "user-1");
 
             Poll updated1 = store.findById(poll1.getId()).orElseThrow();
             Poll updated2 = store.findById(poll2.getId()).orElseThrow();
 
-            assertThat(updated1.getSelections().get("2026-04-19")).contains("user-1");
-            assertThat(updated1.getSelections().get("2026-04-20")).isEmpty();
-            assertThat(updated2.getSelections().get("2026-04-19")).isEmpty();
-            assertThat(updated2.getSelections().get("2026-04-20")).contains("user-1");
+            assertThat(updated1.votersFor(date("2026-04-19"))).contains("user-1");
+            assertThat(updated1.votersFor(date("2026-04-20"))).isEmpty();
+            assertThat(updated2.votersFor(date("2026-04-19"))).isEmpty();
+            assertThat(updated2.votersFor(date("2026-04-20"))).contains("user-1");
         }
     }
 
@@ -303,11 +343,11 @@ class PollStoreTest {
         Path db = tempDir.resolve("unknown-date-vote.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
 
             // Deliberately on an *open* poll: the closed-poll guard short-circuits the date guard,
             // so only this case actually exercises isKnownPollDate returning false.
-            assertThat(store.toggleVote(poll.getId(), "2026-04-20", "user-1")).isFalse();
+            assertThat(store.toggleVote(poll.getId(), date("2026-04-20"), "user-1")).isFalse();
             assertThat(store.findById(poll.getId()).orElseThrow().voters()).isEmpty();
         }
     }
@@ -317,12 +357,13 @@ class PollStoreTest {
         Path db = tempDir.resolve("guarded-ops.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
             store.closePoll(poll.getId());
 
-            assertThat(store.toggleVote("missing", "2026-04-19", "u1")).isFalse();
-            assertThat(store.toggleVote(poll.getId(), "2026-04-19", "u1")).isFalse();
-            assertThat(store.toggleVote(poll.getId(), "not-a-date", "u1")).isFalse();
+            assertThat(store.toggleVote("missing", date("2026-04-19"), "u1")).isFalse();
+            assertThat(store.toggleVote(poll.getId(), date("2026-04-19"), "u1")).isFalse();
+            assertThat(store.toggleNone("missing", "u1")).isFalse();
+            assertThat(store.toggleNone(poll.getId(), "u1")).isFalse();
             assertThat(store.toggleAll("missing", "u1")).isFalse();
             assertThat(store.toggleAll(poll.getId(), "u1")).isFalse();
 
@@ -341,18 +382,18 @@ class PollStoreTest {
         Path db = tempDir.resolve("detached-read.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll created = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            Poll created = store.createPoll("channel", "creator", dates("2026-04-19"), null);
             String pollId = created.getId();
 
             Poll detached = store.findById(pollId).orElseThrow();
             detached.setClosed(true);
             detached.setMessageId("mutated-message");
-            detached.getSelections().get("2026-04-19").add("u1");
+            detached.addVote(date("2026-04-19"), "u1");
 
             Poll reRead = store.findById(pollId).orElseThrow();
             assertThat(reRead.isClosed()).isFalse();
             assertThat(reRead.getMessageId()).isNull();
-            assertThat(reRead.getSelections().get("2026-04-19")).doesNotContain("u1");
+            assertThat(reRead.votersFor(date("2026-04-19"))).doesNotContain("u1");
         }
     }
 
@@ -370,7 +411,7 @@ class PollStoreTest {
         Path db = tempDir.resolve("find-by-message.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
             store.setMessageAndChannel(poll.getId(), "channel-1", "message-555");
 
             Optional<Poll> found = store.findByMessageId("message-555");
@@ -388,11 +429,11 @@ class PollStoreTest {
         Path db = tempDir.resolve("open-polls-order.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll oldestOpen = store.createPoll("channel-a", "creator-a", List.of("2026-04-19"), null);
+            Poll oldestOpen = store.createPoll("channel-a", "creator-a", dates("2026-04-19"), null);
             Thread.sleep(2L);
-            Poll closed = store.createPoll("channel-a", "creator-a", List.of("2026-04-20"), null);
+            Poll closed = store.createPoll("channel-a", "creator-a", dates("2026-04-20"), null);
             Thread.sleep(2L);
-            Poll newestOpen = store.createPoll("channel-a", "creator-a", List.of("2026-04-21"), null);
+            Poll newestOpen = store.createPoll("channel-a", "creator-a", dates("2026-04-21"), null);
 
             assertThat(store.closePoll(closed.getId())).isTrue();
 
@@ -407,8 +448,8 @@ class PollStoreTest {
         Path db = tempDir.resolve("all-polls.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll open = store.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
-            Poll closed = store.createPoll("channel-2", "creator-2", List.of("2026-04-20"), null);
+            Poll open = store.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
+            Poll closed = store.createPoll("channel-2", "creator-2", dates("2026-04-20"), null);
             store.closePoll(closed.getId());
 
             assertThat(store.allPolls())
@@ -432,12 +473,12 @@ class PollStoreTest {
         Path db = tempDir.resolve("list-no-votes.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            store.createPoll("channel-1", "creator-1", List.of("2026-04-19", "2026-04-20"), null);
+            store.createPoll("channel-1", "creator-1", dates("2026-04-19", "2026-04-20"), null);
 
             List<Poll> openPolls = store.openPolls();
             assertThat(openPolls).hasSize(1);
-            assertThat(openPolls.getFirst().getSelections().get("2026-04-19")).isEmpty();
-            assertThat(openPolls.getFirst().getSelections().get("2026-04-20")).isEmpty();
+            assertThat(openPolls.getFirst().votersFor(date("2026-04-19"))).isEmpty();
+            assertThat(openPolls.getFirst().votersFor(date("2026-04-20"))).isEmpty();
         }
     }
 
@@ -446,7 +487,7 @@ class PollStoreTest {
         Path db = tempDir.resolve("null-fields.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
 
             Poll retrieved = store.findById(poll.getId()).orElseThrow();
             assertThat(retrieved.getMessageId()).isNull();
@@ -464,7 +505,7 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
             pollId = poll.getId();
             store.setReminderMessageId(pollId, "rem-1");
             assertThat(store.findById(pollId).orElseThrow().getReminderMessageId()).isEqualTo("rem-1");
@@ -481,7 +522,7 @@ class PollStoreTest {
         Path db = tempDir.resolve("invalid-roles.db");
         String pollId;
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), Set.of("r1"));
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), Set.of("r1"));
             pollId = poll.getId();
         }
 
@@ -501,8 +542,8 @@ class PollStoreTest {
         Path db = tempDir.resolve("delete-poll.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
-            store.toggleVote(poll.getId(), "2026-04-19", "user-1");
+            Poll poll = store.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
+            store.toggleVote(poll.getId(), date("2026-04-19"), "user-1");
 
             store.deletePoll(poll.getId());
 
@@ -517,16 +558,16 @@ class PollStoreTest {
         Path db = tempDir.resolve("channel-config.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            assertThat(store.getChannelConfig("g1", "c1", ChannelConfigKeys.REMINDERS_ENABLED)).isEmpty();
+            assertThat(store.getChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED)).isEmpty();
 
-            store.setChannelConfig("g1", "c1", ChannelConfigKeys.REMINDERS_ENABLED, "true");
-            assertThat(store.getChannelConfig("g1", "c1", ChannelConfigKeys.REMINDERS_ENABLED)).contains("true");
+            store.setChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED, "true");
+            assertThat(store.getChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED)).contains("true");
 
-            store.setChannelConfig("g1", "c1", ChannelConfigKeys.REMINDERS_ENABLED, "false");
-            assertThat(store.getChannelConfig("g1", "c1", ChannelConfigKeys.REMINDERS_ENABLED)).contains("false");
+            store.setChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED, "false");
+            assertThat(store.getChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED)).contains("false");
 
-            store.clearChannelConfig("g1", "c1", ChannelConfigKeys.REMINDERS_ENABLED);
-            assertThat(store.getChannelConfig("g1", "c1", ChannelConfigKeys.REMINDERS_ENABLED)).isEmpty();
+            store.clearChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED);
+            assertThat(store.getChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED)).isEmpty();
         }
     }
 
@@ -535,14 +576,14 @@ class PollStoreTest {
         Path db = tempDir.resolve("channel-config-multi.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            store.setChannelConfig("guild-1", "channel-1", ChannelConfigKeys.REMINDERS_ENABLED, "true");
-            store.setChannelConfig("guild-1", "channel-1", ChannelConfigKeys.REMINDERS_INTERVAL_HOURS, "24");
-            store.setChannelConfig("guild-1", "channel-1", ChannelConfigKeys.READY_ENABLED, "false");
+            store.setChannelConfig("channel-1", ChannelConfigKeys.REMINDERS_ENABLED, "true");
+            store.setChannelConfig("channel-1", ChannelConfigKeys.REMINDERS_INTERVAL_HOURS, "24");
+            store.setChannelConfig("channel-1", ChannelConfigKeys.READY_ENABLED, "false");
 
-            assertThat(store.getChannelConfig("guild-1", "channel-1", ChannelConfigKeys.REMINDERS_ENABLED)).contains("true");
-            assertThat(store.getChannelConfig("guild-1", "channel-1", ChannelConfigKeys.REMINDERS_INTERVAL_HOURS)).contains("24");
-            assertThat(store.getChannelConfig("guild-1", "channel-1", ChannelConfigKeys.READY_ENABLED)).contains("false");
-            assertThat(store.getChannelConfig("guild-1", "channel-1", "unset-key")).isEmpty();
+            assertThat(store.getChannelConfig("channel-1", ChannelConfigKeys.REMINDERS_ENABLED)).contains("true");
+            assertThat(store.getChannelConfig("channel-1", ChannelConfigKeys.REMINDERS_INTERVAL_HOURS)).contains("24");
+            assertThat(store.getChannelConfig("channel-1", ChannelConfigKeys.READY_ENABLED)).contains("false");
+            assertThat(store.getChannelConfig("channel-1", "unset-key")).isEmpty();
         }
     }
 
@@ -553,9 +594,9 @@ class PollStoreTest {
         store.close();
 
         // Methods should swallow SQL failures and stay non-throwing even on closed connection.
-        assertThat(store.getChannelConfig("g1", "c1", ChannelConfigKeys.DEFAULT_ROLE)).isEmpty();
-        store.setChannelConfig("g1", "c1", ChannelConfigKeys.DEFAULT_ROLE, "x");
-        store.clearChannelConfig("g1", "c1", ChannelConfigKeys.DEFAULT_ROLE);
+        assertThat(store.getChannelConfig("c1", ChannelConfigKeys.DEFAULT_ROLE)).isEmpty();
+        store.setChannelConfig("c1", ChannelConfigKeys.DEFAULT_ROLE, "x");
+        store.clearChannelConfig("c1", ChannelConfigKeys.DEFAULT_ROLE);
         store.close();
     }
 
@@ -567,23 +608,23 @@ class PollStoreTest {
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
             Poll poll = store.createPoll("channel-1", "creator-1",
-                    List.of("2026-04-01", "2026-04-02", "2026-04-03", "2026-04-04", "2026-04-05"), null);
+                    dates("2026-04-01", "2026-04-02", "2026-04-03", "2026-04-04", "2026-04-05"), null);
 
             for (int i = 0; i < 50; i++) {
-                for (String date : List.of("2026-04-01", "2026-04-02", "2026-04-03")) {
+                for (LocalDate date : dates("2026-04-01", "2026-04-02", "2026-04-03")) {
                     store.toggleVote(poll.getId(), date, "user-" + i);
                 }
             }
 
             for (int i = 0; i < 29; i++) {
-                store.createPoll("channel-" + i, "creator-" + i, List.of("2026-04-19"), null);
+                store.createPoll("channel-" + i, "creator-" + i, dates("2026-04-19"), null);
             }
 
             Poll retrieved = store.findById(poll.getId()).orElseThrow();
-            assertThat(retrieved.getSelections().get("2026-04-01")).hasSize(50);
-            assertThat(retrieved.getSelections().get("2026-04-02")).hasSize(50);
-            assertThat(retrieved.getSelections().get("2026-04-03")).hasSize(50);
-            assertThat(retrieved.getSelections().get("2026-04-04")).isEmpty();
+            assertThat(retrieved.votersFor(date("2026-04-01"))).hasSize(50);
+            assertThat(retrieved.votersFor(date("2026-04-02"))).hasSize(50);
+            assertThat(retrieved.votersFor(date("2026-04-03"))).hasSize(50);
+            assertThat(retrieved.votersFor(date("2026-04-04"))).isEmpty();
             assertThat(store.allPolls()).hasSize(30);
         }
     }
@@ -595,13 +636,13 @@ class PollStoreTest {
         Path db = tempDir.resolve("open-polls-hydration.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll grid = store.createPoll("channel-grid", "creator", List.of("2026-04-19", "2026-04-20"), Set.of("r1"));
-            Poll list = store.createPoll("channel-list", "creator", List.of("2026-05-01"), null);
+            Poll grid = store.createPoll("channel-grid", "creator", dates("2026-04-19", "2026-04-20"), Set.of("r1"));
+            Poll list = store.createPoll("channel-list", "creator", dates("2026-05-01"), null);
 
             store.setViewMode(grid.getId(), Poll.ViewMode.GRID);
-            store.toggleVote(grid.getId(), "2026-04-19", "voter-1");
-            store.toggleVote(grid.getId(), "2026-04-19", "voter-2");
-            store.toggleVote(list.getId(), "2026-05-01", "voter-3");
+            store.toggleVote(grid.getId(), date("2026-04-19"), "voter-1");
+            store.toggleVote(grid.getId(), date("2026-04-19"), "voter-2");
+            store.toggleVote(list.getId(), date("2026-05-01"), "voter-3");
             // Set after voting: a vote resets this marker.
             store.markReadyNotified(grid.getId(), 7777L, List.of());
 
@@ -610,15 +651,15 @@ class PollStoreTest {
 
             assertThat(loadedGrid.getViewMode()).isEqualTo(Poll.ViewMode.GRID);
             assertThat(loadedGrid.getReadyNotifiedAt()).isEqualTo(7777L);
-            assertThat(loadedGrid.getDates()).contains("2026-04-19", "2026-04-20", Poll.NONE);
-            assertThat(loadedGrid.getSelections().get("2026-04-19")).containsExactlyInAnyOrder("voter-1", "voter-2");
+            assertThat(loadedGrid.getDates()).containsExactly(date("2026-04-19"), date("2026-04-20"));
+            assertThat(loadedGrid.votersFor(date("2026-04-19"))).containsExactlyInAnyOrder("voter-1", "voter-2");
             assertThat(loadedGrid.getRoleIds()).containsExactly("r1");
 
             // The second poll matters: loading two at once is what exercises the multi-id parameter binding.
             assertThat(loadedList.getViewMode()).isEqualTo(Poll.ViewMode.LIST);
             assertThat(loadedList.getReadyNotifiedAt()).isNull();
-            assertThat(loadedList.getDates()).contains("2026-05-01", Poll.NONE);
-            assertThat(loadedList.getSelections().get("2026-05-01")).containsExactly("voter-3");
+            assertThat(loadedList.getDates()).containsExactly(date("2026-05-01"));
+            assertThat(loadedList.votersFor(date("2026-05-01"))).containsExactly("voter-3");
         }
     }
 
@@ -630,25 +671,25 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            pollId = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20"), null).getId();
-            store.markReadyNotified(pollId, 4242L, List.of("2026-04-20"));
+            pollId = store.createPoll("channel", "creator", dates("2026-04-19", "2026-04-20"), null).getId();
+            store.markReadyNotified(pollId, 4242L, dates("2026-04-20"));
 
             Poll found = store.findById(pollId).orElseThrow();
             assertThat(found.getReadyNotifiedAt()).isEqualTo(4242L);
-            assertThat(found.getReadyNotifiedDates()).containsExactly("2026-04-20");
+            assertThat(found.getReadyNotifiedDates()).containsExactly(date("2026-04-20"));
         }
 
         try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
             Poll listed = byId(reloaded.openPolls(), pollId);
             assertThat(listed.getReadyNotifiedAt()).isEqualTo(4242L);
-            assertThat(listed.getReadyNotifiedDates()).containsExactly("2026-04-20");
+            assertThat(listed.getReadyNotifiedDates()).containsExactly(date("2026-04-20"));
         }
     }
 
     @Test
     void readyNotification_newPoll_hasNoNotifiedDates() throws Exception {
         try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("ready-fresh.db"))) {
-            String pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+            String pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
 
             assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedDates()).isNull();
             assertThat(byId(store.openPolls(), pollId).getReadyNotifiedDates()).isNull();
@@ -662,22 +703,22 @@ class PollStoreTest {
     @Test
     void readyNotification_toggleVote_whenVoteChanges_keepsTheReadyNotificationRecord() throws Exception {
         try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("ready-keep-toggle-vote.db"))) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-01-01", "2026-01-02"), Set.of());
-            store.toggleVote(poll.getId(), "2026-01-01", "u1");
-            store.markReadyNotified(poll.getId(), 123L, List.of("2026-01-01"));
+            Poll poll = store.createPoll("channel", "creator", dates("2026-01-01", "2026-01-02"), Set.of());
+            store.toggleVote(poll.getId(), date("2026-01-01"), "u1");
+            store.markReadyNotified(poll.getId(), 123L, dates("2026-01-01"));
 
-            assertThat(store.toggleVote(poll.getId(), "2026-01-02", "u1")).isTrue();
+            assertThat(store.toggleVote(poll.getId(), date("2026-01-02"), "u1")).isTrue();
 
             Poll reloaded = store.findById(poll.getId()).orElseThrow();
             assertThat(reloaded.getReadyNotifiedAt()).isEqualTo(123L);
-            assertThat(reloaded.getReadyNotifiedDates()).containsExactly("2026-01-01");
+            assertThat(reloaded.getReadyNotifiedDates()).containsExactly(date("2026-01-01"));
         }
     }
 
     @Test
     void readyNotification_toggleAll_whenSelectionChanges_keepsTheReadyNotificationRecord() throws Exception {
         try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("ready-keep-toggle-all.db"))) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19", "2026-04-20"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19", "2026-04-20"), null);
             store.markReadyNotified(poll.getId(), 4242L, List.of());
 
             assertThat(store.toggleAll(poll.getId(), "u1")).isTrue();
@@ -692,8 +733,8 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
-            store.markReadyNotified(pollId, 4242L, List.of("2026-04-19"));
+            pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
+            store.markReadyNotified(pollId, 4242L, dates("2026-04-19"));
         }
 
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
@@ -714,7 +755,7 @@ class PollStoreTest {
         Path db = tempDir.resolve("toggle-unknown-poll.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            assertThat(store.toggleVote("no-such-poll", "2026-04-19", "u1")).isFalse();
+            assertThat(store.toggleVote("no-such-poll", date("2026-04-19"), "u1")).isFalse();
             assertThat(store.toggleAll("no-such-poll", "u1")).isFalse();
         }
     }
@@ -729,21 +770,21 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+            pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
         }
 
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
              Statement stmt = conn.createStatement()) {
-            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + pollId + "', 'orphan-date', 'u2')");
+            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + pollId + "', '2026-05-05', 'u2')");
         }
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            assertThat(store.findById(pollId).orElseThrow().getSelections().get("orphan-date")).contains("u2");
+            assertThat(store.findById(pollId).orElseThrow().votersFor(date("2026-05-05"))).contains("u2");
 
-            assertThat(store.toggleVote(pollId, "orphan-date", "u2")).isTrue();
-            assertThat(store.findById(pollId).orElseThrow().getSelections()).doesNotContainKey("orphan-date");
+            assertThat(store.toggleVote(pollId, date("2026-05-05"), "u2")).isTrue();
+            assertThat(store.findById(pollId).orElseThrow().votersFor(date("2026-05-05"))).isEmpty();
 
-            assertThat(store.toggleVote(pollId, "never-mentioned-date", "u1")).isFalse();
+            assertThat(store.toggleVote(pollId, date("2026-06-01"), "u1")).isFalse();
         }
     }
 
@@ -753,19 +794,20 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+            pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
         }
 
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
              Statement stmt = conn.createStatement()) {
-            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + pollId + "', 'orphan-date', 'u2')");
+            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + pollId + "', '2026-05-05', 'u2')");
         }
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
             Poll loaded = byId(store.openPolls(), pollId);
 
-            assertThat(loaded.getSelections()).containsKey("orphan-date");
-            assertThat(loaded.getSelections().get("orphan-date")).containsExactly("u2");
+            assertThat(loaded.getDates()).containsExactly(date("2026-04-19"));
+            assertThat(loaded.votersFor(date("2026-05-05"))).containsExactly("u2");
+            assertThat(loaded.voters()).contains("u2");
         }
     }
 
@@ -776,7 +818,7 @@ class PollStoreTest {
         Path db = tempDir.resolve("rollback.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
 
             try {
                 store.inTransaction(() -> {
@@ -802,7 +844,7 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+            pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
 
             store.inTransaction(() -> {
                 store.markReadyNotified(pollId, 4242L, List.of());
@@ -827,7 +869,7 @@ class PollStoreTest {
         Path db = tempDir.resolve("nested-rollback.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            String pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+            String pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
 
             store.inTransaction(() -> {
                 store.markReadyNotified(pollId, 4242L, List.of());
@@ -848,7 +890,7 @@ class PollStoreTest {
     void pollLoad_readMethods_whenConnectionClosed_returnEmptyResultsInsteadOfThrowing() throws Exception {
         Path db = tempDir.resolve("closed-reads.db");
         PollStore store = new PollStore(new ObjectMapper(), db);
-        String pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+        String pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
         store.setMessageAndChannel(pollId, "channel", "message-1");
         store.close();
 
@@ -864,8 +906,8 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
-            store.toggleVote(pollId, "2026-04-19", "u1");
+            pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
+            store.toggleVote(pollId, date("2026-04-19"), "u1");
 
             try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
                  Statement stmt = conn.createStatement()) {
@@ -875,8 +917,8 @@ class PollStoreTest {
 
             Poll loaded = byId(store.openPolls(), pollId);
 
-            assertThat(loaded.getDates()).containsExactly(Poll.NONE);
-            assertThat(loaded.getSelections().get(Poll.NONE)).isEmpty();
+            assertThat(loaded.getDates()).isEmpty();
+            assertThat(loaded.getNoneVoters()).isEmpty();
         }
     }
 
@@ -890,9 +932,9 @@ class PollStoreTest {
         String corruptId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            blankId = store.createPoll("channel", "creator", List.of("2026-04-19"), Set.of("r1")).getId();
-            emptyId = store.createPoll("channel", "creator", List.of("2026-04-19"), Set.of("r1")).getId();
-            corruptId = store.createPoll("channel", "creator", List.of("2026-04-19"), Set.of("r1")).getId();
+            blankId = store.createPoll("channel", "creator", dates("2026-04-19"), Set.of("r1")).getId();
+            emptyId = store.createPoll("channel", "creator", dates("2026-04-19"), Set.of("r1")).getId();
+            corruptId = store.createPoll("channel", "creator", dates("2026-04-19"), Set.of("r1")).getId();
         }
 
         try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
@@ -916,10 +958,10 @@ class PollStoreTest {
         Path db = tempDir.resolve("closed-poll-voting.db");
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+            Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
             assertThat(store.closePoll(poll.getId())).isTrue();
 
-            assertThat(store.toggleVote(poll.getId(), "2026-04-19", "u1")).isFalse();
+            assertThat(store.toggleVote(poll.getId(), date("2026-04-19"), "u1")).isFalse();
             assertThat(store.toggleAll(poll.getId(), "u1")).isFalse();
         }
     }
@@ -934,7 +976,7 @@ class PollStoreTest {
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-            pollId = store.createPoll("channel", "creator", List.of("2026-04-19"), null).getId();
+            pollId = store.createPoll("channel", "creator", dates("2026-04-19"), null).getId();
 
             store.inTransaction(() -> store.inTransaction(() -> store.markReadyNotified(pollId, 4242L, List.of())));
             assertThat(store.findById(pollId).orElseThrow().getReadyNotifiedAt()).isEqualTo(4242L);
@@ -958,5 +1000,102 @@ class PollStoreTest {
                 .filter(poll -> poll.getId().equals(pollId))
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("poll " + pollId + " missing from " + polls.size() + " loaded polls"));
+    }
+
+    // ---------------------------------------------------------------- guild and reminder time
+
+    @Test
+    void pollLifecycle_createPoll_whenGuildGiven_persistsItForEveryWayOfLoadingThePoll() throws Exception {
+        Path db = tempDir.resolve("guild.db");
+        String inGuild;
+        String outsideGuild;
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            Poll created = store.createPoll("channel-1", "guild-1", "creator", dates("2026-04-19"), null);
+            assertThat(created.getGuildId()).isEqualTo("guild-1");
+            inGuild = created.getId();
+            outsideGuild = store.createPoll("channel-2", "creator", dates("2026-04-19"), null).getId();
+        }
+
+        try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
+            assertThat(reloaded.findById(inGuild).orElseThrow().getGuildId()).isEqualTo("guild-1");
+            assertThat(reloaded.findById(outsideGuild).orElseThrow().getGuildId()).isNull();
+            assertThat(reloaded.openPolls()).filteredOn(poll -> poll.getId().equals(inGuild))
+                    .extracting(Poll::getGuildId).containsExactly("guild-1");
+            assertThat(reloaded.openPolls()).filteredOn(poll -> poll.getId().equals(outsideGuild))
+                    .extracting(Poll::getGuildId).containsOnlyNulls();
+        }
+    }
+
+    @Test
+    void pollLifecycle_setGuildId_assignsTheGuildToAnExistingPoll() throws Exception {
+        try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("set-guild.db"))) {
+            Poll poll = store.createPoll("channel-1", "creator", dates("2026-04-19"), null);
+            Poll untouched = store.createPoll("channel-1", "creator", dates("2026-04-19"), null);
+
+            store.setGuildId(poll.getId(), "guild-9");
+
+            assertThat(store.findById(poll.getId()).orElseThrow().getGuildId()).isEqualTo("guild-9");
+            assertThat(store.findById(untouched.getId()).orElseThrow().getGuildId()).isNull();
+        }
+    }
+
+    @Test
+    void pollLifecycle_setLastRemindedAt_isKeptPerPollForEveryWayOfLoadingIt() throws Exception {
+        try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("reminded.db"))) {
+            Poll reminded = store.createPoll("channel-1", "creator", dates("2026-04-19"), null);
+            Poll neverReminded = store.createPoll("channel-1", "creator", dates("2026-04-19"), null);
+            assertThat(reminded.getLastRemindedAt()).isNull();
+
+            store.setLastRemindedAt(reminded.getId(), 1_700_000_000_000L);
+
+            assertThat(store.findById(reminded.getId()).orElseThrow().getLastRemindedAt()).isEqualTo(1_700_000_000_000L);
+            assertThat(store.findById(neverReminded.getId()).orElseThrow().getLastRemindedAt()).isNull();
+            assertThat(store.openPolls()).filteredOn(poll -> poll.getId().equals(reminded.getId()))
+                    .extracting(Poll::getLastRemindedAt).containsExactly(1_700_000_000_000L);
+            assertThat(store.openPolls()).filteredOn(poll -> poll.getId().equals(neverReminded.getId()))
+                    .extracting(Poll::getLastRemindedAt).containsOnlyNulls();
+        }
+    }
+
+    /** Settings belong to a channel; two channels never see each other's values. */
+    @Test
+    void channelConfig_isKeptPerChannel() throws Exception {
+        try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("config-per-channel.db"))) {
+            store.setChannelConfig("channel-1", ChannelConfigKeys.READY_ENABLED, "false");
+            store.setChannelConfig("channel-2", ChannelConfigKeys.READY_ENABLED, "true");
+            store.setChannelConfig("channel-1", ChannelConfigKeys.READY_ENABLED, "true");
+            store.clearChannelConfig("channel-2", ChannelConfigKeys.READY_ENABLED);
+
+            assertThat(store.getChannelConfig("channel-1", ChannelConfigKeys.READY_ENABLED)).contains("true");
+            assertThat(store.getChannelConfig("channel-2", ChannelConfigKeys.READY_ENABLED)).isEmpty();
+        }
+    }
+
+    // ---------------------------------------------------------------- known issues
+
+    @Test
+    @Disabled("Known issue: a database path without a directory part (WHEN_DB_PATH=when.db) fails with a NullPointerException")
+    void dbInit_constructor_whenPathHasNoDirectory_opensInTheWorkingDirectory() throws Exception {
+        Path bare = Path.of("poll-store-test-bare-filename.db");
+        try {
+            assertThatCode(() -> new PollStore(new ObjectMapper(), bare).close()).doesNotThrowAnyException();
+        } finally {
+            Files.deleteIfExists(bare);
+            Files.deleteIfExists(Path.of(bare + "-wal"));
+            Files.deleteIfExists(Path.of(bare + "-shm"));
+        }
+    }
+
+    @Test
+    @Disabled("Known issue: createPoll writes the poll and its dates in separate transactions, so a failure in between leaves an orphan")
+    void pollLifecycle_createPoll_whenItFailsHalfway_leavesNothingBehind() throws Exception {
+        try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("atomic-create.db"))) {
+            // Any failure after the first INSERT will do; a repeated date is the easiest to provoke.
+            assertThatThrownBy(() -> store.createPoll("channel-1", "creator", dates("2031-01-01", "2031-01-01"), null))
+                    .isInstanceOf(Exception.class);
+
+            assertThat(store.allPolls()).isEmpty();
+        }
     }
 }

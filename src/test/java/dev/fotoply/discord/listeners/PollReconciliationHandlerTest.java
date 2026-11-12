@@ -15,6 +15,7 @@ import dev.fotoply.discord.store.Poll;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
+import static dev.fotoply.discord.TestDates.dates;
 
 class PollReconciliationHandlerTest {
 
@@ -131,7 +132,7 @@ class PollReconciliationHandlerTest {
     }
 
     private static Poll poll(String pollId, String messageId) {
-        Poll poll = new Poll(pollId, "1001", "creator", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll(pollId, "1001", "creator", dates("2026-04-19"), null, 0L);
         poll.setMessageId(messageId);
         return poll;
     }

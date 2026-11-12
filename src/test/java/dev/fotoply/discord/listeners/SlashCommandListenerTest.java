@@ -6,13 +6,14 @@ import dev.fotoply.discord.service.ReadyNotificationService;
 import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
-import dev.fotoply.discord.store.SessionStore;
 import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
 import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
 import discord4j.core.event.domain.interaction.MessageInteractionEvent;
 import discord4j.core.event.domain.interaction.SelectMenuInteractionEvent;
 import discord4j.core.object.command.ApplicationCommandInteractionOption;
+import discord4j.core.object.component.ActionRow;
+import discord4j.core.object.component.SelectMenu;
 import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
 import discord4j.core.object.entity.channel.MessageChannel;
 import discord4j.core.spec.InteractionApplicationCommandCallbackReplyMono;
@@ -38,12 +39,13 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static dev.fotoply.discord.TestDates.date;
+import static dev.fotoply.discord.TestDates.dates;
 
 @Timeout(5)
 class SlashCommandListenerTest {
 
     private PollStore pollStore;
-    private SessionStore sessionStore;
     private ReminderService reminderService;
     private ReadyNotificationService readyNotificationService;
     private SlashCommandListener listener;
@@ -51,10 +53,9 @@ class SlashCommandListenerTest {
     @BeforeEach
     void setUp() {
         pollStore = mock(PollStore.class);
-        sessionStore = new SessionStore();
         reminderService = mock(ReminderService.class);
         readyNotificationService = mock(ReadyNotificationService.class);
-        listener = newListener(sessionStore);
+        listener = newListener();
     }
 
     @Test
@@ -126,13 +127,18 @@ class SlashCommandListenerTest {
     void pollSlash_listRequested_whenOpenPollsPresent_rendersExpectedPollLines() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
         ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
-        Poll newest = new Poll("poll-new", "channel-2", "creator", List.of("2026-04-20"), null, 2L);
-        Poll older = new Poll("poll-old", "channel-1", "creator", List.of("2026-04-19"), null, 1L);
+        Poll newest = new Poll("poll-new", "channel-2", "creator", dates("2026-04-20"), null, 2L);
+        Poll older = new Poll("poll-old", "channel-1", "creator", dates("2026-04-19"), null, 1L);
+        Poll elsewhere = new Poll("poll-elsewhere", "channel-3", "creator", dates("2026-04-19"), null, 3L);
+        newest.setGuildId("7001");
+        older.setGuildId("7001");
+        elsewhere.setGuildId("7002");
 
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCommandName()).thenReturn("poll");
         when(event.getOptions()).thenReturn(List.of(sub));
         when(sub.getName()).thenReturn("list");
-        when(pollStore.openPolls()).thenReturn(List.of(newest, older));
+        when(pollStore.openPolls()).thenReturn(List.of(elsewhere, newest, older));
 
         listener.handleSlash(event).block();
 
@@ -145,10 +151,13 @@ class SlashCommandListenerTest {
         ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
         List<Poll> open = new ArrayList<>();
         for (int i = 1; i <= 80; i++) {
-            open.add(new Poll("pollid%06d".formatted(i), "10000000000000%04d".formatted(i), "creator",
-                    List.of("2026-04-19"), null, i));
+            Poll poll = new Poll("pollid%06d".formatted(i), "10000000000000%04d".formatted(i), "creator",
+                    dates("2026-04-19"), null, i);
+            poll.setGuildId("7001");
+            open.add(poll);
         }
 
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCommandName()).thenReturn("poll");
         when(event.getOptions()).thenReturn(List.of(sub));
         when(sub.getName()).thenReturn("list");
@@ -198,7 +207,7 @@ class SlashCommandListenerTest {
         ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOption idOption = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOptionValue idValue = mock(ApplicationCommandInteractionOptionValue.class);
-        Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-1", "channel-1", "creator-1", dates("2026-04-19"), null, 0L);
 
         when(event.getCommandName()).thenReturn("poll");
         when(event.getOptions()).thenReturn(List.of(sub));
@@ -222,7 +231,7 @@ class SlashCommandListenerTest {
         ApplicationCommandInteractionOption channelOption = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOptionValue idValue = mock(ApplicationCommandInteractionOptionValue.class);
         ApplicationCommandInteractionOptionValue channelValue = mock(ApplicationCommandInteractionOptionValue.class, RETURNS_DEEP_STUBS);
-        Poll poll = new Poll("poll-2", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-2", "channel-1", "creator-1", dates("2026-04-19"), null, 0L);
 
         when(event.getCommandName()).thenReturn("poll");
         when(event.getOptions()).thenReturn(List.of(sub));
@@ -257,27 +266,28 @@ class SlashCommandListenerTest {
     }
 
     @Test
-    void whenSlash_initialInteraction_whenRoleProvided_storesRoleInSessionState() {
+    @SuppressWarnings("unchecked")
+    void whenSlash_initialInteraction_whenRoleProvided_carriesTheRoleInTheMenuIds() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
         when(event.getCommandName()).thenReturn("when");
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-when");
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of("777")));
 
         listener.handleSlash(event).block();
 
-        SessionStore.Session session = sessionStore.get("u-when", null);
+        ArgumentCaptor<List<ActionRow>> components = ArgumentCaptor.forClass(List.class);
         verify(event.reply()).withEphemeral(true);
-        assertThat(session).isNotNull();
-        assertThat(session.getRoleIds()).containsExactly("777");
-        assertThat(session.getFirstDateStartIndex()).isZero();
+        verify(event.reply().withEphemeral(true).withContent("Select a date range")).withComponents(components.capture());
+        SelectMenu first = (SelectMenu) components.getValue().getFirst().getChildren().getFirst();
+        SelectMenu last = (SelectMenu) components.getValue().get(1).getChildren().getFirst();
+        assertThat(WhenSetup.parseFirst(first.getCustomId())).contains(new WhenSetup("777", false, 0, null));
+        assertThat(last.isDisabled()).isTrue();
     }
 
     @Test
     void whenSelect_firstDateSelection_whenValuesEmpty_repliesWithValidationError() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+        when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, null).firstCustomId());
         when(event.getValues()).thenReturn(List.of());
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u1");
 
         listener.handleSelect(event).block();
 
@@ -285,53 +295,51 @@ class SlashCommandListenerTest {
     }
 
     @Test
-    void whenSelect_firstDateSelection_whenNextNavigation_updatesSessionPageOffset() {
+    @SuppressWarnings("unchecked")
+    void whenSelect_firstDateSelection_whenNextNavigation_rendersTheNextPageOffset() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("user-nav");
+        when(event.getCustomId()).thenReturn(new WhenSetup("9", false, 0, null).firstCustomId());
         when(event.getValues()).thenReturn(List.of(InteractionIds.NAV_FIRST_NEXT));
 
         listener.handleSelect(event).block();
 
-        SessionStore.Session session = sessionStore.get("user-nav", null);
-        assertThat(session).isNotNull();
-        assertThat(session.getFirstDateStartIndex()).isEqualTo(23);
-        verify(event.edit()).withContent("Select a date range");
+        ArgumentCaptor<List<ActionRow>> components = ArgumentCaptor.forClass(List.class);
+        verify(event.edit().withContent("Select a date range")).withComponents(components.capture());
+        SelectMenu first = (SelectMenu) components.getValue().getFirst().getChildren().getFirst();
+        assertThat(WhenSetup.parseFirst(first.getCustomId())).contains(new WhenSetup("9", false, 23, null));
     }
 
     @Test
-    void whenSelect_firstDateSelection_whenDateInvalid_repliesWithValidationError() {
+    void whenSelect_firstDateSelection_whenDateInvalid_repliesThatItIsNoLongerAvailable() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("user-invalid");
+        when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, null).firstCustomId());
         when(event.getValues()).thenReturn(List.of("not-a-date"));
 
         listener.handleSelect(event).block();
 
-        verify(event.reply().withEphemeral(true)).withContent("Invalid first date.");
+        verify(event.reply().withEphemeral(true)).withContent("That date is no longer available. Run /when again.");
     }
 
     @Test
-    void whenSelect_lastDateSelection_whenFirstDateMissing_repliesWithGuidance() {
+    void whenSelect_lastDateSelection_whenCustomIdIsALegacyOne_repliesThatTheSetupExpired() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u2");
 
         listener.handleSelect(event).block();
 
-        verify(event.reply().withEphemeral(true)).withContent("Select first date before selecting last date.");
+        verify(event.reply().withEphemeral(true)).withContent("This setup has expired. Run /when again.");
+    }
+
+    /** A date still on offer, so the setup is not rejected as stale. */
+    private static java.time.LocalDate upcoming(int daysFromToday) {
+        return java.time.LocalDate.now(java.time.ZoneOffset.UTC).plusDays(daysFromToday);
     }
 
     @Test
     void whenSelect_lastDateSelection_whenRangeReversed_repliesWithValidationError() {
-        SessionStore reversedRangeSession = new SessionStore();
-        reversedRangeSession.getOrCreate("u3", null).setFirstDate("2026-04-20");
-        listener = newListener(reversedRangeSession);
-
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u3");
-        when(event.getValues()).thenReturn(List.of("2026-04-19"));
+        when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, upcoming(5)).lastCustomId());
+        when(event.getValues()).thenReturn(List.of(upcoming(4).toString()));
 
         listener.handleSelect(event).block();
 
@@ -340,14 +348,9 @@ class SlashCommandListenerTest {
 
     @Test
     void whenSelect_lastDateSelection_whenRangeLargerThanTwentyDays_repliesWithValidationError() {
-        SessionStore oversizedRangeSession = new SessionStore();
-        oversizedRangeSession.getOrCreate("u-oversized", null).setFirstDate("2026-04-01");
-        listener = newListener(oversizedRangeSession);
-
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-oversized");
-        when(event.getValues()).thenReturn(List.of("2026-04-25"));
+        when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, upcoming(1)).lastCustomId());
+        when(event.getValues()).thenReturn(List.of(upcoming(25).toString()));
 
         listener.handleSelect(event).block();
 
@@ -356,14 +359,9 @@ class SlashCommandListenerTest {
 
     @Test
     void whenSelect_lastDateSelection_whenExactlyTwentyDaysAndNoTextChannel_defersWithoutCreatingPoll() {
-        SessionStore exactTwentySession = new SessionStore();
-        exactTwentySession.getOrCreate("u-exact", null).setFirstDate("2026-04-01");
-        listener = newListener(exactTwentySession);
-
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-exact");
-        when(event.getValues()).thenReturn(List.of("2026-04-20"));
+        when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, upcoming(1)).lastCustomId());
+        when(event.getValues()).thenReturn(List.of(upcoming(20).toString()));
         when(event.getInteraction().getChannel()).thenReturn(reactor.core.publisher.Mono.empty());
 
         listener.handleSelect(event).block();
@@ -398,7 +396,7 @@ class SlashCommandListenerTest {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
         when(event.getCustomId()).thenReturn(InteractionIds.TOGGLE_PREFIX + "poll-1:2026-04-19");
         when(event.getInteraction().getUser().getId().asString()).thenReturn("u-voter");
-        when(pollStore.toggleVote("poll-1", "2026-04-19", "u-voter")).thenReturn(false);
+        when(pollStore.toggleVote("poll-1", date("2026-04-19"), "u-voter")).thenReturn(false);
 
         listener.handleButton(event).block();
 
@@ -426,10 +424,9 @@ class SlashCommandListenerTest {
         assertThat(listener.logAndSwallow(new RuntimeException("handler blew up")).block()).isNull();
     }
 
-    private SlashCommandListener newListener(SessionStore store) {
+    private SlashCommandListener newListener() {
         return SlashCommandListenerTestFactory.create(
                 pollStore,
-                store,
                 reminderService,
                 readyNotificationService
         );

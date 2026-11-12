@@ -19,6 +19,7 @@ import org.springframework.boot.SpringApplication;
 import reactor.core.publisher.Mono;
 import reactor.netty.http.client.HttpClient;
 
+import java.time.Clock;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,6 +45,11 @@ class SpringBotTest {
         SpringBot bot = new SpringBot();
 
         assertThat(bot.objectMapper()).isNotNull();
+    }
+
+    @Test
+    void clock_whenCreated_isTheUtcSystemClock() {
+        assertThat(new SpringBot().clock()).isEqualTo(Clock.systemUTC());
     }
 
     @Test

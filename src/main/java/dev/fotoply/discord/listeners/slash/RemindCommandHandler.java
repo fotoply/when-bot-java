@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners.slash;
 
+import dev.fotoply.discord.listeners.Replies;
 import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.ReminderService;
 import discord4j.common.util.Snowflake;
@@ -54,18 +55,14 @@ public class RemindCommandHandler implements SlashCommandHandler {
         String userId = event.getInteraction().getUser().getId().asString();
         if (!permissionService.isAdmin(perms)) {
             LOGGER.info("Remind command denied: channelId={}, userId={}, reason=not-admin", channelId, userId);
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Admin only command.");
+            return Replies.ephemeral(event, "Admin only command.");
         }
 
         Optional<ApplicationCommandInteractionOption> sub = event.getOptions().stream().findFirst();
         if (sub.isEmpty() || !"now".equals(sub.get().getName())) {
             LOGGER.info("Remind command rejected: channelId={}, userId={}, reason=unknown-subcommand, subcommand={}",
                     channelId, userId, sub.map(ApplicationCommandInteractionOption::getName).orElse("<none>"));
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Unknown remind subcommand");
+            return Replies.ephemeral(event, "Unknown remind subcommand");
         }
 
         LOGGER.info("Remind command executing sweep: channelId={}, userId={}", channelId, userId);

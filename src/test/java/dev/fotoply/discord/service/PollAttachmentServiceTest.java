@@ -1,4 +1,4 @@
-package dev.fotoply.discord.listeners;
+package dev.fotoply.discord.service;
 
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.util.GridImageRenderer.RowProfile;
@@ -24,6 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static dev.fotoply.discord.TestDates.dates;
+import static dev.fotoply.discord.TestDates.date;
 
 class PollAttachmentServiceTest {
 
@@ -34,7 +36,7 @@ class PollAttachmentServiceTest {
 
     @Test
     void buildGridImageFile_whenOpenAndViewModeList_returnsEmpty() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.LIST);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
@@ -46,7 +48,7 @@ class PollAttachmentServiceTest {
 
     @Test
     void buildGridImageFile_whenClosedAndViewModeList_buildsAttachment() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.LIST);
         poll.setClosed(true);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
@@ -80,9 +82,9 @@ class PollAttachmentServiceTest {
 
     @Test
     void buildGridImageFile_whenUserLookupFails_usesIdFallbackAndStillBuildsAttachment() {
-        Poll poll = new Poll("poll-grid-fallback", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-grid-fallback", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
-        poll.getSelections().get("2026-04-19").add("1001");
+        poll.addVote(date("2026-04-19"), "1001");
 
         GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
         when(client.getUserById(Snowflake.of("1001"))).thenReturn(Mono.error(new RuntimeException("user missing")));
@@ -241,26 +243,26 @@ class PollAttachmentServiceTest {
 
     @Test
     void resolveGridProfiles_whenPollHasNoVoters_resolvesToAnEmptyRowList() {
-        Poll poll = new Poll("poll-empty", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-empty", "channel1", "user1", dates("2026-04-19"), null, 0L);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
 
         assertThat(service.resolveGridProfiles(poll, Optional.empty(), client).block()).isEmpty();
     }
 
     private static Poll pollWithVoters(String pollId, String... userIds) {
-        Poll poll = new Poll(pollId, "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll(pollId, "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
         for (String userId : userIds) {
-            poll.getSelections().get("2026-04-19").add(userId);
+            poll.addVote(date("2026-04-19"), userId);
         }
         return poll;
     }
 
     @Test
     void buildGridImageFile_whenAvatarDownloadFails_stillBuildsAttachment() {
-        Poll poll = new Poll("poll-grid-avatar", "channel1", "user1", List.of("2026-04-20"), null, 0L);
+        Poll poll = new Poll("poll-grid-avatar", "channel1", "user1", dates("2026-04-20"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
-        poll.getSelections().get("2026-04-20").add("1002");
+        poll.addVote(date("2026-04-20"), "1002");
 
         GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
         Guild guild = mock(Guild.class);

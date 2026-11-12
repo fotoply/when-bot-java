@@ -1,5 +1,6 @@
 package dev.fotoply.discord;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -103,5 +104,25 @@ class EnvTest {
 
         assertThat(Env.getOrDefault("ENV_TEST_KEY", "fallback")).isEqualTo("fallback");
     }
-}
 
+    @Test
+    @Disabled("Known issue: .env is parsed as a Java properties file, where a backslash is an escape character")
+    void dotEnv_whenValueIsAWindowsPath_keepsItsBackslashes(@TempDir Path tempDir) throws Exception {
+        Path dotEnv = tempDir.resolve(".env");
+        Files.writeString(dotEnv, "ENV_TEST_KEY=C:\\bots\\when\\data\\when.db\n");
+        Env.setDotEnvPathForTesting(dotEnv);
+
+        assertThat(Env.getOrDefault("ENV_TEST_KEY", "unset")).isEqualTo("C:\\bots\\when\\data\\when.db");
+    }
+
+    /** A trailing space after a pasted token is invisible in an editor and breaks the login. */
+    @Test
+    @Disabled("Known issue: trailing whitespace in .env becomes part of the value")
+    void dotEnv_whenValueHasTrailingWhitespace_ignoresIt(@TempDir Path tempDir) throws Exception {
+        Path dotEnv = tempDir.resolve(".env");
+        Files.writeString(dotEnv, "ENV_TEST_KEY=abc.def.ghi  \n");
+        Env.setDotEnvPathForTesting(dotEnv);
+
+        assertThat(Env.require("ENV_TEST_KEY")).isEqualTo("abc.def.ghi");
+    }
+}

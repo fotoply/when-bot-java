@@ -4,11 +4,13 @@ import dev.fotoply.discord.DeferredReplies;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.fotoply.discord.ChannelConfigKeys;
 import dev.fotoply.discord.GlobalCommandRegistrar;
+import dev.fotoply.discord.MutableClock;
 import dev.fotoply.discord.InteractionIds;
+import dev.fotoply.discord.service.PollAttachmentService;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.ReminderScheduler;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
-import dev.fotoply.discord.store.SessionStore;
 import dev.fotoply.discord.util.DateUtil;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
@@ -23,6 +25,7 @@ import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.Button;
 import discord4j.core.object.component.SelectMenu;
 import discord4j.core.object.entity.*;
+import discord4j.core.object.entity.channel.Channel;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
 import discord4j.core.object.entity.channel.MessageChannel;
 import discord4j.core.spec.*;
@@ -31,6 +34,7 @@ import discord4j.rest.util.Permission;
 import discord4j.rest.util.PermissionSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.mockito.ArgumentCaptor;
@@ -48,16 +52,26 @@ import reactor.core.publisher.Sinks;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static dev.fotoply.discord.TestDates.date;
+import static dev.fotoply.discord.TestDates.dates;
 
 @Timeout(5)
 class FullFlowTest {
 
+    /** The guild every flow runs in unless a test says otherwise. */
+    private static final String FLOW_GUILD_ID = "99001";
+
+    /** The bot's clock in every flow; tests move it instead of waiting. It starts at the real time. */
+    private final MutableClock clock = new MutableClock();
     private PollStore pollStore;
     private GatewayDiscordClient client;
     private PollAttachmentService attachmentService;
@@ -72,7 +86,7 @@ class FullFlowTest {
     void setUp() throws Exception {
         tempDbPath = Files.createTempFile("when-flow-test", ".db");
         System.setProperty("WHEN_DB_PATH", tempDbPath.toString());
-        pollStore = new PollStore(new ObjectMapper().findAndRegisterModules());
+        pollStore = new PollStore(new ObjectMapper().findAndRegisterModules(), clock);
         client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
         readyEvents = Sinks.many().multicast().onBackpressureBuffer();
         slashEvents = Sinks.many().multicast().onBackpressureBuffer();
@@ -94,6 +108,10 @@ class FullFlowTest {
 
     private void wireFakeDiscordClient() {
         when(client.getChannelById(any(Snowflake.class))).thenReturn(Mono.empty());
+        wireGatewayEvents();
+    }
+
+    private void wireGatewayEvents() {
         when(client.on(eq(ReadyEvent.class), any(Function.class))).thenAnswer(invocation -> {
             Function<ReadyEvent, Publisher<?>> handler = invocation.getArgument(1);
             return readyEvents.asFlux().flatMap(event -> Flux.from(handler.apply(event)));
@@ -118,7 +136,7 @@ class FullFlowTest {
 
     @Test
     void buttonClose_closeAction_whenRequesterIsNotCreatorAndNotAdmin_repliesWithAuthorizationError() throws Exception {
-        Poll poll = pollStore.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
+        Poll poll = pollStore.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
         ButtonInteractionEvent event = closeButtonEvent(poll.getId(), "user-x", PermissionSet.none());
         FlowRuntime runtime = createRuntime();
 
@@ -132,7 +150,7 @@ class FullFlowTest {
     @Test
     void buttonClose_closeAction_whenAdminClosesPoll_cancelsPendingReadyAndAttemptsRefresh() throws Exception {
         PermissionSet admin = PermissionSet.of(Permission.ADMINISTRATOR);
-        Poll poll = pollStore.createPoll("channel-1", "creator-1", List.of("2026-04-19"), null);
+        Poll poll = pollStore.createPoll("channel-1", "creator-1", dates("2026-04-19"), null);
         ButtonInteractionEvent event = closeButtonEvent(poll.getId(), "admin-user", admin);
         FlowRuntime runtime = createRuntime();
 
@@ -157,49 +175,23 @@ class FullFlowTest {
         String userId = "flow-user";
         String roleId = "777";
         String channelId = "9001";
-        List<String> upcoming = runtime.pollService().listUpcomingUtcDates(5);
+        List<String> upcoming = isoDates(runtime.pollService().listUpcomingUtcDates(5));
         String firstDate = upcoming.getFirst();
         String lastDate = upcoming.get(1);
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of(roleId)));
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, roleId));
+        assertThat(setup.last().isDisabled()).isTrue();
 
-        runtime.slashEvents().tryEmitNext(slashWhen);
-
-        ArgumentCaptor<List> setupComponentsCaptor = ArgumentCaptor.forClass(List.class);
-        verify(slashWhen.reply().withEphemeral(true).withContent("Select a date range"), timeout(1000))
-                .withComponents(setupComponentsCaptor.capture());
-
-        List<ActionRow> setupRows = (List<ActionRow>) (List<?>) setupComponentsCaptor.getValue();
-        assertThat(setupRows).hasSize(2);
-        assertThat((SelectMenu) setupRows.getFirst().getChildren().getFirst()).extracting(SelectMenu::getCustomId)
-                .isEqualTo(InteractionIds.WHEN_FIRST);
-        assertThat((SelectMenu) setupRows.get(1).getChildren().getFirst()).extracting(SelectMenu::isDisabled)
-                .isEqualTo(true);
-
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of(firstDate));
-
-        runtime.selectEvents().tryEmitNext(firstSelect);
-
-        ArgumentCaptor<List> firstSelectComponentsCaptor = ArgumentCaptor.forClass(List.class);
-        verify(firstSelect.edit().withContent("Select a date range"), timeout(1000))
-                .withComponents(firstSelectComponentsCaptor.capture());
-        List<ActionRow> firstSelectRows = (List<ActionRow>) (List<?>) firstSelectComponentsCaptor.getValue();
-        SelectMenu lastDateMenu = (SelectMenu) firstSelectRows.get(1).getChildren().getFirst();
-        assertThat(lastDateMenu.isDisabled()).isFalse();
-        assertThat(lastDateMenu.getOptions()).extracting(SelectMenu.Option::getValue).contains(lastDate);
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, firstDate);
+        assertThat(afterFirst.last().isDisabled()).isFalse();
+        assertThat(afterFirst.last().getOptions()).extracting(SelectMenu.Option::getValue).contains(lastDate);
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         MessageChannel channel = mock(MessageChannel.class);
         InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
         MessageCreateMono createMono = mock(MessageCreateMono.class);
 
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(lastSelect.getValues()).thenReturn(List.of(lastDate));
         when(lastSelect.deferEdit()).thenReturn(deferEditMono);
@@ -236,7 +228,7 @@ class FullFlowTest {
                 .findFirst()
                 .orElseThrow();
         assertThat(createdPoll.getRoleIds()).containsExactly(roleId);
-        assertThat(createdPoll.getRealDates()).contains(firstDate, lastDate);
+        assertThat(createdPoll.getDates()).contains(date(firstDate), date(lastDate));
 
         runtime.close();
     }
@@ -251,29 +243,20 @@ class FullFlowTest {
 
         String userId = "flow-user-no-role";
         String channelId = "9002";
-        List<String> upcoming = runtime.pollService().listUpcomingUtcDates(5);
+        List<String> upcoming = isoDates(runtime.pollService().listUpcomingUtcDates(5));
         String firstDate = upcoming.getFirst();
         String lastDate = upcoming.get(1);
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
 
-        runtime.slashEvents().tryEmitNext(slashWhen);
-
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of(firstDate));
-        runtime.selectEvents().tryEmitNext(firstSelect);
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, firstDate);
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         MessageChannel channel = mock(MessageChannel.class);
         InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
         MessageCreateMono createMono = mock(MessageCreateMono.class);
 
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(lastSelect.getValues()).thenReturn(List.of(lastDate));
         when(lastSelect.deferEdit()).thenReturn(deferEditMono);
@@ -301,7 +284,7 @@ class FullFlowTest {
                 .findFirst()
                 .orElseThrow();
         assertThat(createdPoll.getRoleIds()).isEmpty();
-        assertThat(createdPoll.getRealDates()).contains(firstDate, lastDate);
+        assertThat(createdPoll.getDates()).contains(date(firstDate), date(lastDate));
 
         runtime.close();
     }
@@ -311,20 +294,14 @@ class FullFlowTest {
         FlowRuntime runtime = createRuntime();
 
         String userId = "flow-user-empty-first";
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
 
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of());
+        SelectMenuInteractionEvent firstSelect = firstDateSelect(setup, userId);
         runtime.selectEvents().tryEmitNext(firstSelect);
 
         verify(firstSelect.reply().withEphemeral(true), timeout(1000)).withContent("No selection received.");
-        assertThat(runtime.pollService().findWhenSession(userId, null)).isNotNull();
+        verify(firstSelect, never()).edit();
+        assertThat(pollStore.openPolls()).isEmpty();
 
         runtime.close();
     }
@@ -334,20 +311,14 @@ class FullFlowTest {
         FlowRuntime runtime = createRuntime();
 
         String userId = "flow-user-invalid-first";
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
 
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of("not-a-date"));
+        SelectMenuInteractionEvent firstSelect = firstDateSelect(setup, userId, "not-a-date");
         runtime.selectEvents().tryEmitNext(firstSelect);
 
-        verify(firstSelect.reply().withEphemeral(true), timeout(1000)).withContent("Invalid first date.");
-        assertThat(runtime.pollService().findWhenSession(userId, null)).isNotNull();
+        verify(firstSelect.reply().withEphemeral(true), timeout(1000)).withContent("That date is no longer available. Run /when again.");
+        verify(firstSelect, never()).edit();
+        assertThat(pollStore.openPolls()).isEmpty();
 
         runtime.close();
     }
@@ -357,31 +328,22 @@ class FullFlowTest {
         FlowRuntime runtime = createRuntime();
 
         String userId = "flow-user-oversized-range";
-        List<String> upcoming = runtime.pollService().listUpcomingUtcDates(30);
+        List<String> upcoming = isoDates(runtime.pollService().listUpcomingUtcDates(30));
         String firstDate = upcoming.getFirst();
         String lastDate = upcoming.get(20);
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
 
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of(firstDate));
-        runtime.selectEvents().tryEmitNext(firstSelect);
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, firstDate);
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(lastSelect.getValues()).thenReturn(List.of(lastDate));
         runtime.selectEvents().tryEmitNext(lastSelect);
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("Range must be 1-20 days inclusive.");
         assertThat(pollStore.openPolls()).isEmpty();
-        assertThat(runtime.pollService().findWhenSession(userId, null)).isNotNull();
 
         runtime.close();
     }
@@ -390,13 +352,13 @@ class FullFlowTest {
     void highLevelWhenFlow_exactlyTwentyDayRange_createsPollAndPersistsMessageId() throws Exception {
         FlowRuntime runtime = createRuntime();
 
-        List<String> upcoming = runtime.pollService().listUpcomingUtcDates(30);
+        List<String> upcoming = isoDates(runtime.pollService().listUpcomingUtcDates(30));
         String firstDate = upcoming.getFirst();
         String lastDate = upcoming.get(19);
 
         Poll poll = createPollThroughWhenFlow(runtime, "flow-user-exact-range", "9003", firstDate, lastDate, "95002");
 
-        assertThat(poll.getRealDates()).hasSize(20);
+        assertThat(poll.getDates()).hasSize(20);
         assertThat(poll.getMessageId()).isEqualTo("95002");
         assertThat(pollStore.findByMessageId("95002")).isPresent();
 
@@ -407,9 +369,9 @@ class FullFlowTest {
     void pollList_afterTwoPollsCreated_rendersNewestFirst() throws Exception {
         FlowRuntime runtime = createRuntime();
 
-        Poll older = createPollThroughWhenFlow(runtime, "poll-list-user-old", "91001", "2026-05-01", "2026-05-02");
-        Thread.sleep(2);
-        Poll newer = createPollThroughWhenFlow(runtime, "poll-list-user-new", "91002", "2026-05-03", "2026-05-04");
+        Poll older = createPollThroughWhenFlow(runtime, "poll-list-user-old", "91001", day(2), day(3));
+        clock.advance(Duration.ofMillis(2));
+        Poll newer = createPollThroughWhenFlow(runtime, "poll-list-user-new", "91002", day(2), day(3));
 
         ChatInputInteractionEvent event = pollListEvent();
         runtime.slashEvents().tryEmitNext(event);
@@ -475,7 +437,7 @@ class FullFlowTest {
         ChatInputInteractionEvent setEvent = configDefaultRoleEvent("set", "8888", "config-user", "92011");
         runtime.slashEvents().tryEmitNext(setEvent);
         verify(setEvent.reply().withEphemeral(true), timeout(1000)).withContent("Default role set to <@&8888>.");
-        assertThat(pollStore.getChannelConfig("99101", "92011", ChannelConfigKeys.DEFAULT_ROLE)).contains("8888");
+        assertThat(pollStore.getChannelConfig("92011", ChannelConfigKeys.DEFAULT_ROLE)).contains("8888");
 
         ChatInputInteractionEvent showEvent = configDefaultRoleEvent(null, null, "config-user", "92011");
         runtime.slashEvents().tryEmitNext(showEvent);
@@ -484,7 +446,7 @@ class FullFlowTest {
         ChatInputInteractionEvent clearEvent = configDefaultRoleEvent("clear", null, "config-user", "92011");
         runtime.slashEvents().tryEmitNext(clearEvent);
         verify(clearEvent.reply().withEphemeral(true), timeout(1000)).withContent("Default role cleared.");
-        assertThat(pollStore.getChannelConfig("99101", "92011", ChannelConfigKeys.DEFAULT_ROLE)).isEmpty();
+        assertThat(pollStore.getChannelConfig("92011", ChannelConfigKeys.DEFAULT_ROLE)).isEmpty();
 
         ChatInputInteractionEvent showAfterClearEvent = configDefaultRoleEvent(null, null, "config-user", "92011");
         runtime.slashEvents().tryEmitNext(showAfterClearEvent);
@@ -500,9 +462,9 @@ class FullFlowTest {
         ChatInputInteractionEvent setEvent = configRemindersEvent("set", false, 12L, "08:00", "config-user", "92012");
         runtime.slashEvents().tryEmitNext(setEvent);
         verify(setEvent.reply().withEphemeral(true), timeout(1000)).withContent("Reminders config updated.");
-        assertThat(pollStore.getChannelConfig("99102", "92012", ChannelConfigKeys.REMINDERS_ENABLED)).contains("false");
-        assertThat(pollStore.getChannelConfig("99102", "92012", ChannelConfigKeys.REMINDERS_INTERVAL_HOURS)).contains("12");
-        assertThat(pollStore.getChannelConfig("99102", "92012", ChannelConfigKeys.REMINDERS_START_TIME)).contains("08:00");
+        assertThat(pollStore.getChannelConfig("92012", ChannelConfigKeys.REMINDERS_ENABLED)).contains("false");
+        assertThat(pollStore.getChannelConfig("92012", ChannelConfigKeys.REMINDERS_INTERVAL_HOURS)).contains("12");
+        assertThat(pollStore.getChannelConfig("92012", ChannelConfigKeys.REMINDERS_START_TIME)).contains("08:00");
 
         ChatInputInteractionEvent showEvent = configRemindersEvent(null, null, null, null, "config-user", "92012");
         runtime.slashEvents().tryEmitNext(showEvent);
@@ -520,8 +482,8 @@ class FullFlowTest {
         ChatInputInteractionEvent setEvent = configReadyEvent("set", true, "5m", "config-user", "92013");
         runtime.slashEvents().tryEmitNext(setEvent);
         verify(setEvent.reply().withEphemeral(true), timeout(1000)).withContent("Ready config updated.");
-        assertThat(pollStore.getChannelConfig("99103", "92013", ChannelConfigKeys.READY_ENABLED)).contains("true");
-        assertThat(pollStore.getChannelConfig("99103", "92013", ChannelConfigKeys.READY_DELAY_MS)).contains("300000");
+        assertThat(pollStore.getChannelConfig("92013", ChannelConfigKeys.READY_ENABLED)).contains("true");
+        assertThat(pollStore.getChannelConfig("92013", ChannelConfigKeys.READY_DELAY_MS)).contains("300000");
 
         ChatInputInteractionEvent showEvent = configReadyEvent(null, null, null, "config-user", "92013");
         runtime.slashEvents().tryEmitNext(showEvent);
@@ -541,7 +503,7 @@ class FullFlowTest {
 
         verify(invalidStart.reply().withEphemeral(true), timeout(1000))
                 .withContent("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
-        assertThat(pollStore.getChannelConfig("99102", "92014", ChannelConfigKeys.REMINDERS_START_TIME)).isEmpty();
+        assertThat(pollStore.getChannelConfig("92014", ChannelConfigKeys.REMINDERS_START_TIME)).isEmpty();
         runtime.close();
     }
 
@@ -554,7 +516,7 @@ class FullFlowTest {
 
         verify(invalidDelay.reply().withEphemeral(true), timeout(1000))
                 .withContent("Invalid delay. Use number (minutes) or units like 30s, 5m, 1h, 1d.");
-        assertThat(pollStore.getChannelConfig("99103", "92015", ChannelConfigKeys.READY_DELAY_MS)).isEmpty();
+        assertThat(pollStore.getChannelConfig("92015", ChannelConfigKeys.READY_DELAY_MS)).isEmpty();
         runtime.close();
     }
 
@@ -567,7 +529,7 @@ class FullFlowTest {
         String oldMessageId = "93023";
         String newMessageId = "93024";
         String creatorId = "poll-repost-creator";
-        Poll poll = createPollThroughWhenFlow(runtime, creatorId, sourceChannelId, "2026-10-21", "2026-10-22", oldMessageId);
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, sourceChannelId, day(2), day(3), oldMessageId);
 
         MessageChannel oldChannel = mock(MessageChannel.class);
         Message oldMessage = mock(Message.class);
@@ -601,7 +563,7 @@ class FullFlowTest {
     void pollRepost_whenRequesterIsNotCreator_repliesWithAuthorizationError() throws Exception {
         FlowRuntime runtime = createRuntime();
 
-        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-owner", "93301", "2026-10-23", "2026-10-24", "93302");
+        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-owner", "93301", day(2), day(3), "93302");
         MessageChannel destinationChannel = mock(MessageChannel.class);
         ChatInputInteractionEvent repostEvent = pollRepostEvent(
                 client,
@@ -627,7 +589,7 @@ class FullFlowTest {
         String currentChannelId = "93312";
         String oldMessageId = "93313";
         String newMessageId = "93314";
-        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-current", sourceChannelId, "2026-10-25", "2026-10-26", oldMessageId);
+        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-current", sourceChannelId, day(2), day(3), oldMessageId);
 
         MessageChannel oldChannel = mock(MessageChannel.class);
         Message oldMessage = mock(Message.class);
@@ -663,7 +625,7 @@ class FullFlowTest {
     void pollRepost_whenDestinationIsNotTextSendable_repliesWithValidationError() throws Exception {
         FlowRuntime runtime = createRuntime();
 
-        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-invalid-dest", "93321", "2026-10-27", "2026-10-28", "93322");
+        Poll poll = createPollThroughWhenFlow(runtime, "poll-repost-invalid-dest", "93321", day(2), day(3), "93322");
         ChatInputInteractionEvent repostEvent = pollRepostEventWithInvalidDestination(
                 client,
                 poll.getId(),
@@ -687,7 +649,7 @@ class FullFlowTest {
         String oldMessageId = "93333";
         String newMessageId = "93334";
         String creatorId = "poll-repost-closed";
-        Poll poll = createPollThroughWhenFlow(runtime, creatorId, sourceChannelId, "2026-10-29", "2026-10-30", oldMessageId);
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, sourceChannelId, day(2), day(3), oldMessageId);
 
         ButtonInteractionEvent closeEvent = closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
         InteractionCallbackSpecDeferEditMono closeDeferMono = mock(InteractionCallbackSpecDeferEditMono.class);
@@ -728,7 +690,7 @@ class FullFlowTest {
         String oldMessageId = "93343";
         String newMessageId = "93344";
         String creatorId = "poll-repost-grid";
-        Poll poll = createPollThroughWhenFlow(runtime, creatorId, sourceChannelId, "2026-10-31", "2026-11-01", oldMessageId);
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, sourceChannelId, day(2), day(3), oldMessageId);
 
         MessageChannel oldChannel = mock(MessageChannel.class);
         Message oldMessage = mock(Message.class);
@@ -801,7 +763,7 @@ class FullFlowTest {
 
             String channelId = "93101";
             String creatorId = "creator-reopen";
-            Poll poll = createPollThroughWhenFlow(runtime, creatorId, channelId, "2026-09-21", "2026-09-22", "93102");
+            Poll poll = createPollThroughWhenFlow(runtime, creatorId, channelId, day(2), day(3), "93102");
 
             GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
             Message message = mock(Message.class);
@@ -857,17 +819,19 @@ class FullFlowTest {
                                            String firstDate,
                                            String lastDate,
                                            String messageId) throws Exception {
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        return createPollThroughWhenFlow(runtime, userId, channelId, FLOW_GUILD_ID, firstDate, lastDate, messageId);
+    }
 
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of(firstDate));
-        runtime.selectEvents().tryEmitNext(firstSelect);
+    private Poll createPollThroughWhenFlow(FlowRuntime runtime,
+                                           String userId,
+                                           String channelId,
+                                           String guildId,
+                                           String firstDate,
+                                           String lastDate,
+                                           String messageId) throws Exception {
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
+
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, firstDate);
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         MessageChannel channel = mock(MessageChannel.class);
@@ -877,13 +841,13 @@ class FullFlowTest {
                 : String.valueOf(Integer.toUnsignedLong(Objects.hash(userId, channelId, firstDate, lastDate)));
         MessageCreateMono createMono = completedMessageCreateMono(postedMessageId);
 
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(lastSelect.getValues()).thenReturn(List.of(lastDate));
         when(lastSelect.deferEdit()).thenReturn(deferEditMono);
         when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(lastSelect.deleteReply()).thenReturn(Mono.empty());
-        when(lastSelect.getInteraction().getGuildId()).thenReturn(Optional.empty());
+        when(lastSelect.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of(guildId)));
         when(lastSelect.getInteraction().getChannel()).thenReturn(Mono.just(channel));
         when(channel.getId()).thenReturn(Snowflake.of(channelId));
         when(channel.createMessage(anyString())).thenReturn(createMono);
@@ -912,27 +876,18 @@ class FullFlowTest {
     void whenFlow_reversedLastDate_repliesWithValidationError() {
         FlowRuntime runtime = createRuntime();
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn("u-invalid-range");
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand("u-invalid-range", null, null));
 
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn("u-invalid-range");
-        when(firstSelect.getValues()).thenReturn(List.of("2026-06-10"));
-        runtime.selectEvents().tryEmitNext(firstSelect);
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, "u-invalid-range", day(3));
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn("u-invalid-range");
-        when(lastSelect.getValues()).thenReturn(List.of("2026-06-09"));
+        when(lastSelect.getValues()).thenReturn(List.of(day(2)));
         runtime.selectEvents().tryEmitNext(lastSelect);
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("Last date must be on or after first date.");
         assertThat(pollStore.openPolls()).isEmpty();
-        assertThat(runtime.pollService().findWhenSession("u-invalid-range", null)).isNotNull();
         runtime.close();
     }
 
@@ -946,7 +901,7 @@ class FullFlowTest {
 
             String channelId = "92001";
             String messageId = "92002";
-            List<String> dates = List.of("2026-07-01", "2026-07-02", "2026-07-03", "2026-07-04", "2026-07-05");
+            List<LocalDate> dates = dates("2026-07-01", "2026-07-02", "2026-07-03", "2026-07-04", "2026-07-05");
             Poll poll = pollStore.createPoll(channelId, "creator", dates, null);
             pollStore.setMessageAndChannel(poll.getId(), channelId, messageId);
 
@@ -1007,8 +962,8 @@ class FullFlowTest {
 
             String channelId = "93001";
             String userId = "vote-user";
-            List<String> dates = List.of("2026-09-01", "2026-09-02", "2026-09-03");
-            Poll poll = createPollThroughWhenFlow(runtime, "creator", channelId, dates.getFirst(), dates.getLast(), "93002");
+            List<LocalDate> dates = List.of(dayDate(2), dayDate(3), dayDate(4));
+            Poll poll = createPollThroughWhenFlow(runtime, "creator", channelId, iso(dates.getFirst()), iso(dates.getLast()), "93002");
 
             GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
             Message message = mock(Message.class);
@@ -1023,11 +978,11 @@ class FullFlowTest {
             when(editMono.then()).thenReturn(Mono.empty());
 
             runtime.buttonEvents().tryEmitNext(toggleAllEvent(poll.getId(), userId));
-            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), Poll.NONE, userId));
-            for (String date : dates) {
-                assertThat(pollStore.findById(poll.getId()).orElseThrow().getSelections().getOrDefault(date, Set.of())).doesNotContain(userId);
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "__none__", userId));
+            for (LocalDate date : dates) {
+                assertThat(pollStore.findById(poll.getId()).orElseThrow().votersFor(date)).doesNotContain(userId);
             }
-            assertThat(pollStore.findById(poll.getId()).orElseThrow().getSelections().getOrDefault(Poll.NONE, Set.of())).contains(userId);
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().getNoneVoters()).contains(userId);
 
         } finally {
             if (runtime != null) {
@@ -1050,8 +1005,8 @@ class FullFlowTest {
             String channelId = "93011";
             String creatorId = "creator-close";
             String voterId = "late-voter";
-            List<String> dates = List.of("2026-09-11", "2026-09-12");
-            Poll poll = createPollThroughWhenFlow(runtime, creatorId, channelId, dates.getFirst(), dates.get(1), "93012");
+            List<LocalDate> dates = List.of(dayDate(2), dayDate(3));
+            Poll poll = createPollThroughWhenFlow(runtime, creatorId, channelId, iso(dates.getFirst()), iso(dates.get(1)), "93012");
 
             ButtonInteractionEvent closeEvent = closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
             InteractionCallbackSpecDeferEditMono closeDeferMono = mock(InteractionCallbackSpecDeferEditMono.class);
@@ -1071,7 +1026,7 @@ class FullFlowTest {
             runtime.buttonEvents().tryEmitNext(rejectedVote);
 
             verify(replyMono, timeout(1000)).withContent("Vote rejected. Poll may be closed or date invalid.");
-            assertThat(pollStore.findById(poll.getId()).orElseThrow().getSelections().getOrDefault(dates.getFirst(), Set.of()))
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().votersFor(dates.getFirst()))
                     .doesNotContain(voterId);
             assertThat(pollStore.findById(poll.getId()).orElseThrow().voters()).doesNotContain(voterId);
 
@@ -1086,7 +1041,7 @@ class FullFlowTest {
     void remindNow_unscopedPoll_mentionsOnlyMissingChannelMember() throws Exception {
         FlowRuntime runtime = createRuntime();
 
-        Poll poll = pollStore.createPoll("90101", "creator", List.of("2026-08-01"), null);
+        Poll poll = pollStore.createPoll("90101", "creator", dates("2026-08-01"), null);
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-01", "10101"));
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-01", "10102"));
 
@@ -1118,7 +1073,7 @@ class FullFlowTest {
     void remindNow_roleScopedPoll_ignoresMembersWithoutRole() throws Exception {
         FlowRuntime runtime = createRuntime();
 
-        Poll poll = pollStore.createPoll("90102", "creator", List.of("2026-08-02"), Set.of("30201"));
+        Poll poll = pollStore.createPoll("90102", "creator", dates("2026-08-02"), Set.of("30201"));
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-02", "10201"));
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-02", "10202"));
 
@@ -1151,7 +1106,7 @@ class FullFlowTest {
     void remindNow_unscopedPoll_ignoresPeopleOutsidePollChannel() throws Exception {
         FlowRuntime runtime = createRuntime();
 
-        Poll poll = pollStore.createPoll("90103", "creator", List.of("2026-08-03"), null);
+        Poll poll = pollStore.createPoll("90103", "creator", dates("2026-08-03"), null);
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-03", "10301"));
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-08-03", "10302"));
 
@@ -1193,7 +1148,7 @@ class FullFlowTest {
 
             String channelId = "94001";
             String userId = "view-user";
-            Poll poll = createPollThroughWhenFlow(runtime, userId, channelId, "2026-10-01", "2026-10-03", "94002");
+            Poll poll = createPollThroughWhenFlow(runtime, userId, channelId, day(2), day(4), "94002");
 
             GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
             Message message = mock(Message.class);
@@ -1241,7 +1196,7 @@ class FullFlowTest {
 
             String channelId = "94011";
             String creatorId = "view-creator";
-            Poll poll = createPollThroughWhenFlow(runtime, creatorId, channelId, "2026-10-11", "2026-10-12", "94012");
+            Poll poll = createPollThroughWhenFlow(runtime, creatorId, channelId, day(2), day(3), "94012");
 
             ButtonInteractionEvent closeEvent = closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
             InteractionCallbackSpecDeferEditMono closeDeferMono = mock(InteractionCallbackSpecDeferEditMono.class);
@@ -1271,7 +1226,7 @@ class FullFlowTest {
 
     @Test
     void readyReconciliation_startup_closesPollWithoutMessageId() throws Exception {
-        Poll orphan = pollStore.createPoll("95001", "95011", List.of("2026-10-21"), null);
+        Poll orphan = pollStore.createPoll("95001", "95011", dates("2026-10-21"), null);
         FlowRuntime runtime = createRuntime();
 
         ReadyEvent readyEvent = mock(ReadyEvent.class);
@@ -1284,7 +1239,7 @@ class FullFlowTest {
 
     @Test
     void readyReconciliation_unknownMessageError_closesStalePoll() throws Exception {
-        Poll stale = pollStore.createPoll("95002", "95012", List.of("2026-10-22"), null);
+        Poll stale = pollStore.createPoll("95002", "95012", dates("2026-10-22"), null);
         pollStore.setMessageAndChannel(stale.getId(), "95002", "95003");
 
         GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
@@ -1302,7 +1257,7 @@ class FullFlowTest {
 
     @Test
     void readyReconciliation_unexpectedFetchError_keepsPollOpen() throws Exception {
-        Poll poll = pollStore.createPoll("95004", "95014", List.of("2026-10-23"), null);
+        Poll poll = pollStore.createPoll("95004", "95014", dates("2026-10-23"), null);
         pollStore.setMessageAndChannel(poll.getId(), "95004", "95005");
 
         GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
@@ -1358,7 +1313,7 @@ class FullFlowTest {
     @Test
     void reopenPoll_contextMenu_requiresAdminPermissions() throws Exception {
         FlowRuntime runtime = createRuntime();
-        Poll poll = createPollThroughWhenFlow(runtime, "95031", "95032", "2026-10-24", "2026-10-24", "95033");
+        Poll poll = createPollThroughWhenFlow(runtime, "95031", "95032", day(2), day(2), "95033");
 
         MessageInteractionEvent reopenNonAdmin = reopenPollEvent("Reopen poll", poll.getMessageId(), "95034", PermissionSet.none());
         runtime.messageEvents().tryEmitNext(reopenNonAdmin);
@@ -1375,7 +1330,7 @@ class FullFlowTest {
         FlowRuntime runtime = null;
         try {
             runtime = createRuntime();
-            Poll poll = createPollThroughWhenFlow(runtime, "95041", "95042", "2026-10-25", "2026-10-25", "95043");
+            Poll poll = createPollThroughWhenFlow(runtime, "95041", "95042", day(2), day(2), "95043");
 
             GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
             Message message = mock(Message.class);
@@ -1413,24 +1368,16 @@ class FullFlowTest {
         FlowRuntime runtime = createRuntime();
         String userId = "95051";
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
 
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of("2026-10-26"));
-        runtime.selectEvents().tryEmitNext(firstSelect);
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, day(2));
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
         MessageCreateMono failedCreateMono = failedMessageCreateMono(new RuntimeException("message post denied"));
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(lastSelect.getValues()).thenReturn(List.of("2026-10-26"));
+        when(lastSelect.getValues()).thenReturn(List.of(day(2)));
         when(lastSelect.deferEdit()).thenReturn(deferEditMono);
         when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(lastSelect.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("95053")));
@@ -1448,7 +1395,7 @@ class FullFlowTest {
         FlowRuntime runtime = null;
         try {
             runtime = createRuntime();
-            Poll poll = createPollThroughWhenFlow(runtime, "96001", "96002", "2026-11-01", "2026-11-02", "96003");
+            Poll poll = createPollThroughWhenFlow(runtime, "96001", "96002", day(2), day(3), "96003");
 
             Guild guild = mock(Guild.class);
             GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
@@ -1480,8 +1427,8 @@ class FullFlowTest {
             when(editMono.withFiles(any(MessageCreateFields.File.class))).thenReturn(editMono);
             when(editMono.then()).thenReturn(Mono.empty());
 
-            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-11-01", "96005"));
-            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-11-02", "96006"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), day(2), "96005"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), day(3), "96006"));
             runtime.buttonEvents().tryEmitNext(viewToggleEvent(poll.getId(), "96001"));
 
             awaitPollViewMode(poll.getId(), Poll.ViewMode.GRID);
@@ -1499,9 +1446,23 @@ class FullFlowTest {
     }
 
     @Test
+    void pollControls_toggle_whenDateIsNotADate_repliesRejected() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        Poll poll = createPollThroughWhenFlow(runtime, "97011", "97012", day(2), day(3), "97013");
+
+        ButtonInteractionEvent garbledVote = voteEvent(poll.getId(), "not-a-date", "97014");
+        runtime.buttonEvents().tryEmitNext(garbledVote);
+
+        verify(garbledVote.reply().withEphemeral(true), timeout(1000))
+                .withContent("Vote rejected. Poll may be closed or date invalid.");
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().voters()).isEmpty();
+        runtime.close();
+    }
+
+    @Test
     void pollControls_toggle_whenDateIsInvalid_repliesRejected() throws Exception {
         FlowRuntime runtime = createRuntime();
-        Poll poll = createPollThroughWhenFlow(runtime, "97001", "97002", "2026-11-05", "2026-11-06", "97003");
+        Poll poll = createPollThroughWhenFlow(runtime, "97001", "97002", day(2), day(3), "97003");
         Poll before = pollStore.findById(poll.getId()).orElseThrow();
 
         ButtonInteractionEvent invalidDateVote = voteEvent(poll.getId(), "2026-12-31", "97004");
@@ -1510,7 +1471,8 @@ class FullFlowTest {
         verify(invalidDateVote.reply().withEphemeral(true), timeout(1000))
                 .withContent("Vote rejected. Poll may be closed or date invalid.");
         Poll after = pollStore.findById(poll.getId()).orElseThrow();
-        assertThat(after.getSelections()).isEqualTo(before.getSelections());
+        assertThat(after.getDates()).allSatisfy(date -> assertThat(after.votersFor(date)).isEqualTo(before.votersFor(date)));
+        assertThat(after.getNoneVoters()).isEqualTo(before.getNoneVoters());
         assertThat(after.voters()).isEmpty();
         runtime.close();
     }
@@ -1536,7 +1498,7 @@ class FullFlowTest {
     @Test
     void pollControls_close_whenAlreadyClosed_repliesExplicitError() throws Exception {
         FlowRuntime runtime = createRuntime();
-        Poll poll = createPollThroughWhenFlow(runtime, "97021", "97022", "2026-11-07", "2026-11-07", "97023");
+        Poll poll = createPollThroughWhenFlow(runtime, "97021", "97022", day(2), day(2), "97023");
 
         ButtonInteractionEvent firstClose = closeButtonEvent(poll.getId(), "97021", PermissionSet.none());
         InteractionCallbackSpecDeferEditMono deferMono = mock(InteractionCallbackSpecDeferEditMono.class);
@@ -1572,47 +1534,64 @@ class FullFlowTest {
     }
 
     @Test
-    @SuppressWarnings({"unchecked", "rawtypes"})
     void highLevelWhenFlow_firstDateNavigation_updatesPagedMenuWithoutCreatingPoll() {
         FlowRuntime runtime = createRuntime();
         String userId = "97041";
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
+        SetupMenus paged = selectInFirstMenu(runtime, setup, userId, InteractionIds.NAV_FIRST_NEXT);
 
-        SelectMenuInteractionEvent firstSelectNav = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelectNav.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelectNav.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelectNav.getValues()).thenReturn(List.of(InteractionIds.NAV_FIRST_NEXT));
-        runtime.selectEvents().tryEmitNext(firstSelectNav);
-
-        ArgumentCaptor<List> componentsCaptor = ArgumentCaptor.forClass(List.class);
-        verify(firstSelectNav.edit().withContent("Select a date range"), timeout(1000)).withComponents(componentsCaptor.capture());
-        List<ActionRow> rows = (List<ActionRow>) (List<?>) componentsCaptor.getValue();
-        SelectMenu firstMenu = (SelectMenu) rows.getFirst().getChildren().getFirst();
-        SelectMenu lastMenu = (SelectMenu) rows.get(1).getChildren().getFirst();
-
-        assertThat(firstMenu.getCustomId()).isEqualTo(InteractionIds.WHEN_FIRST);
-        assertThat(lastMenu.isDisabled()).isTrue();
+        assertThat(paged.first().getCustomId()).isNotEqualTo(setup.first().getCustomId());
+        assertThat(paged.first().getOptions().getFirst().getValue()).isEqualTo(InteractionIds.NAV_FIRST_PREV);
+        assertThat(paged.last().isDisabled()).isTrue();
         assertThat(pollStore.openPolls()).isEmpty();
         runtime.close();
     }
 
     @Test
-    void highLevelWhenFlow_lastSelectWithoutFirstDate_repliesExplicitError() {
+    void highLevelWhenFlow_whenSetupMessageHasLegacyMenuIds_repliesThatTheSetupExpired() {
         FlowRuntime runtime = createRuntime();
 
-        SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
-        when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn("97051");
-        when(lastSelect.getValues()).thenReturn(List.of("2026-11-10"));
-        runtime.selectEvents().tryEmitNext(lastSelect);
+        for (String legacyId : List.of(InteractionIds.WHEN_FIRST, InteractionIds.WHEN_LAST)) {
+            SelectMenuInteractionEvent select = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+            when(select.getCustomId()).thenReturn(legacyId);
+            when(select.getInteraction().getUser().getId().asString()).thenReturn("97051");
+            when(select.getValues()).thenReturn(List.of(day(2)));
+            runtime.selectEvents().tryEmitNext(select);
 
-        verify(lastSelect.reply().withEphemeral(true), timeout(1000))
-                .withContent("Select first date before selecting last date.");
+            verify(select.reply().withEphemeral(true), timeout(1000)).withContent("This setup has expired. Run /when again.");
+            verify(select, never()).edit();
+            verify(select, never()).deferEdit();
+        }
+        assertThat(pollStore.openPolls()).isEmpty();
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenMenuIdWasTamperedWith_repliesThatTheSetupExpired() {
+        FlowRuntime runtime = createRuntime();
+        String userId = "97052";
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, "777"));
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, day(2));
+
+        List<String> tampered = List.of(
+                afterFirst.first().getCustomId() + ":x",
+                afterFirst.first().getCustomId().replace("777", "7x7"),
+                afterFirst.last().getCustomId() + "0",
+                afterFirst.last().getCustomId().substring(0, afterFirst.last().getCustomId().length() - 3),
+                "when:last:777:9:" + day(2));
+        for (String customId : tampered) {
+            SelectMenuInteractionEvent select = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+            when(select.getCustomId()).thenReturn(customId);
+            when(select.getInteraction().getUser().getId().asString()).thenReturn(userId);
+            when(select.getValues()).thenReturn(List.of(day(3)));
+            runtime.selectEvents().tryEmitNext(select);
+
+            verify(select.reply().withEphemeral(true), timeout(1000)).withContent("This setup has expired. Run /when again.");
+            verify(select, never()).edit();
+            verify(select, never()).deferEdit();
+        }
+        assertThat(pollStore.openPolls()).isEmpty();
         runtime.close();
     }
 
@@ -1621,25 +1600,17 @@ class FullFlowTest {
         FlowRuntime runtime = createRuntime();
         String userId = "97061";
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
 
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of("2026-11-11"));
-        runtime.selectEvents().tryEmitNext(firstSelect);
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, day(2));
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         MessageChannel channel = mock(MessageChannel.class);
         InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
         MessageCreateMono failedCreateMono = failedMessageCreateMono(new RuntimeException("message post denied"));
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(lastSelect.getValues()).thenReturn(List.of("2026-11-12"));
+        when(lastSelect.getValues()).thenReturn(List.of(day(3)));
         when(lastSelect.deferEdit()).thenReturn(deferEditMono);
         when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
         when(lastSelect.getInteraction().getGuildId()).thenReturn(Optional.empty());
@@ -1660,7 +1631,7 @@ class FullFlowTest {
         FlowRuntime runtime = null;
         try {
             runtime = createRuntime();
-            Poll poll = createPollThroughWhenFlow(runtime, "97071", "97072", "2026-11-13", "2026-11-14", "97073");
+            Poll poll = createPollThroughWhenFlow(runtime, "97071", "97072", day(2), day(3), "97073");
 
             GuildMessageChannel guildChannel = mock(GuildMessageChannel.class);
             Message message = mock(Message.class);
@@ -1676,7 +1647,7 @@ class FullFlowTest {
             when(editMono.withFiles(any(MessageCreateFields.File.class))).thenReturn(editMono);
             when(editMono.then()).thenReturn(Mono.empty());
 
-            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), "2026-11-13", "bad-user-id"));
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), day(2), "bad-user-id"));
             runtime.buttonEvents().tryEmitNext(viewToggleEvent(poll.getId(), "97071"));
 
             awaitPollViewMode(poll.getId(), Poll.ViewMode.GRID);
@@ -1694,63 +1665,44 @@ class FullFlowTest {
     }
 
     @Test
-    void highLevelWhenFlow_lastSelect_whenSelectionIsEmpty_repliesWithValidationAndKeepsSessionState() {
+    void highLevelWhenFlow_lastSelect_whenSelectionIsEmpty_repliesWithValidation() {
         FlowRuntime runtime = createRuntime();
         String userId = "98011";
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
 
-        String firstDate = runtime.pollService().listUpcomingUtcDates(3).getFirst();
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of(firstDate));
-        runtime.selectEvents().tryEmitNext(firstSelect);
+        String firstDate = iso(runtime.pollService().listUpcomingUtcDates(3).getFirst());
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, firstDate);
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(lastSelect.getValues()).thenReturn(List.of());
         runtime.selectEvents().tryEmitNext(lastSelect);
 
         verify(lastSelect.reply().withEphemeral(true), timeout(1000)).withContent("No selection received.");
         assertThat(pollStore.openPolls()).isEmpty();
-        SessionStore.Session session = runtime.pollService().findWhenSession(userId, null);
-        assertThat(session).isNotNull();
-        assertThat(session.getFirstDate()).isEqualTo(firstDate);
         runtime.close();
     }
 
     @Test
-    void highLevelWhenFlow_deleteDeferredReplyFailure_stillPersistsPollAndClearsSession() {
+    void highLevelWhenFlow_deleteDeferredReplyFailure_stillPersistsPoll() {
         FlowRuntime runtime = createRuntime();
         String userId = "98021";
         String channelId = "98022";
         String firstDate = "2026-11-20";
         String messageId = "98023";
 
-        ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashWhen.getCommandName()).thenReturn("when");
-        when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashWhen);
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, null, null));
 
-        SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
-        when(firstSelect.getValues()).thenReturn(List.of(firstDate));
-        runtime.selectEvents().tryEmitNext(firstSelect);
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, firstDate);
 
         SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         MessageChannel channel = mock(MessageChannel.class);
         InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
         MessageCreateMono createMono = completedMessageCreateMono(messageId);
 
-        when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
         when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(lastSelect.getValues()).thenReturn(List.of(firstDate));
         when(lastSelect.deferEdit()).thenReturn(deferEditMono);
@@ -1766,7 +1718,6 @@ class FullFlowTest {
 
         verify(channel, timeout(1000)).createMessage(anyString());
         assertThat(pollStore.findByMessageId(messageId)).isPresent();
-        assertThat(runtime.pollService().findWhenSession(userId, null)).isNull();
         runtime.close();
     }
 
@@ -1782,21 +1733,13 @@ class FullFlowTest {
             String creatorId = "98033";
             String messageId = "98034";
             String date = "2026-11-21";
-            pollStore.setChannelConfig(guildId, channelId, ChannelConfigKeys.DEFAULT_ROLE, roleId);
+            pollStore.setChannelConfig(channelId, ChannelConfigKeys.DEFAULT_ROLE, roleId);
 
             runtime = createRuntime();
 
-            ChatInputInteractionEvent slashWhen = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-            when(slashWhen.getCommandName()).thenReturn("when");
-            when(slashWhen.getInteraction().getUser().getId().asString()).thenReturn(creatorId);
-            when(slashWhen.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-            runtime.slashEvents().tryEmitNext(slashWhen);
+            SetupMenus setup = startSetup(runtime, whenCommand(creatorId, null, null));
 
-            SelectMenuInteractionEvent firstSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-            when(firstSelect.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-            when(firstSelect.getInteraction().getUser().getId().asString()).thenReturn(creatorId);
-            when(firstSelect.getValues()).thenReturn(List.of(date));
-            runtime.selectEvents().tryEmitNext(firstSelect);
+            SetupMenus afterFirst = selectInFirstMenu(runtime, setup, creatorId, date);
 
             SelectMenuInteractionEvent lastSelect = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
             MessageChannel channel = mock(MessageChannel.class);
@@ -1804,7 +1747,7 @@ class FullFlowTest {
             MessageCreateMono createMono = completedMessageCreateMono(messageId);
             ArgumentCaptor<String> initialContentCaptor = ArgumentCaptor.forClass(String.class);
 
-            when(lastSelect.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+            when(lastSelect.getCustomId()).thenReturn(afterFirst.last().getCustomId());
             when(lastSelect.getInteraction().getUser().getId().asString()).thenReturn(creatorId);
             when(lastSelect.getValues()).thenReturn(List.of(date));
             when(lastSelect.deferEdit()).thenReturn(deferEditMono);
@@ -1842,7 +1785,7 @@ class FullFlowTest {
             verify(editMono, timeout(1500).atLeastOnce()).withContentOrNull(refreshContentCaptor.capture());
             assertThat(refreshContentCaptor.getAllValues())
                     .anyMatch(content -> content.startsWith("<@&" + roleId + ">\nPoll\n"));
-            assertThat(pollStore.findById(poll.getId()).orElseThrow().getSelections().getOrDefault(date, Set.of()))
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().votersFor(date(date)))
                     .contains("98035");
         } finally {
             if (runtime != null) {
@@ -1859,41 +1802,25 @@ class FullFlowTest {
     @Test
     void highLevelWhenFlow_twoUsersInterleavedSelections_createIndependentPolls() throws Exception {
         FlowRuntime runtime = createRuntime();
-        List<String> dates = runtime.pollService().listUpcomingUtcDates(8);
+        List<String> dates = isoDates(runtime.pollService().listUpcomingUtcDates(8));
         String firstDateA = dates.get(1);
         String lastDateA = dates.get(2);
         String firstDateB = dates.get(3);
         String lastDateB = dates.get(4);
 
-        ChatInputInteractionEvent slashA = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashA.getCommandName()).thenReturn("when");
-        when(slashA.getInteraction().getUser().getId().asString()).thenReturn("98101");
-        when(slashA.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashA);
+        SetupMenus setupA = startSetup(runtime, whenCommand("98101", null, null));
 
-        ChatInputInteractionEvent slashB = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(slashB.getCommandName()).thenReturn("when");
-        when(slashB.getInteraction().getUser().getId().asString()).thenReturn("98102");
-        when(slashB.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        runtime.slashEvents().tryEmitNext(slashB);
+        SetupMenus setupB = startSetup(runtime, whenCommand("98102", null, null));
 
-        SelectMenuInteractionEvent firstSelectA = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelectA.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelectA.getInteraction().getUser().getId().asString()).thenReturn("98101");
-        when(firstSelectA.getValues()).thenReturn(List.of(firstDateA));
-        runtime.selectEvents().tryEmitNext(firstSelectA);
+        SetupMenus afterFirstA = selectInFirstMenu(runtime, setupA, "98101", firstDateA);
 
-        SelectMenuInteractionEvent firstSelectB = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
-        when(firstSelectB.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
-        when(firstSelectB.getInteraction().getUser().getId().asString()).thenReturn("98102");
-        when(firstSelectB.getValues()).thenReturn(List.of(firstDateB));
-        runtime.selectEvents().tryEmitNext(firstSelectB);
+        SetupMenus afterFirstB = selectInFirstMenu(runtime, setupB, "98102", firstDateB);
 
         SelectMenuInteractionEvent lastSelectA = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         MessageChannel channelA = mock(MessageChannel.class);
         InteractionCallbackSpecDeferEditMono deferA = mock(InteractionCallbackSpecDeferEditMono.class);
         MessageCreateMono createA = completedMessageCreateMono("98103");
-        when(lastSelectA.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelectA.getCustomId()).thenReturn(afterFirstA.last().getCustomId());
         when(lastSelectA.getInteraction().getUser().getId().asString()).thenReturn("98101");
         when(lastSelectA.getValues()).thenReturn(List.of(lastDateA));
         when(lastSelectA.deferEdit()).thenReturn(deferA);
@@ -1909,7 +1836,7 @@ class FullFlowTest {
         MessageChannel channelB = mock(MessageChannel.class);
         InteractionCallbackSpecDeferEditMono deferB = mock(InteractionCallbackSpecDeferEditMono.class);
         MessageCreateMono createB = completedMessageCreateMono("98104");
-        when(lastSelectB.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(lastSelectB.getCustomId()).thenReturn(afterFirstB.last().getCustomId());
         when(lastSelectB.getInteraction().getUser().getId().asString()).thenReturn("98102");
         when(lastSelectB.getValues()).thenReturn(List.of(lastDateB));
         when(lastSelectB.deferEdit()).thenReturn(deferB);
@@ -1931,19 +1858,19 @@ class FullFlowTest {
         Poll pollB = pollStore.findByMessageId("98104").orElseThrow();
         assertThat(pollA.getCreatorId()).isEqualTo("98101");
         assertThat(pollA.getChannelId()).isEqualTo("98111");
-        assertThat(pollA.getRealDates()).containsExactly(firstDateA, lastDateA);
+        assertThat(pollA.getDates()).containsExactly(date(firstDateA), date(lastDateA));
         assertThat(pollB.getCreatorId()).isEqualTo("98102");
         assertThat(pollB.getChannelId()).isEqualTo("98112");
-        assertThat(pollB.getRealDates()).containsExactly(firstDateB, lastDateB);
+        assertThat(pollB.getDates()).containsExactly(date(firstDateB), date(lastDateB));
         runtime.close();
     }
 
     @Test
     void pollVoting_rapidMixedTogglesFromManyPeople_preservesConsistentFinalSelections() throws Exception {
         FlowRuntime runtime = createRuntime();
-        Poll poll = createPollThroughWhenFlow(runtime, "98201", "98202", "2026-11-22", "2026-11-22", "98203");
+        Poll poll = createPollThroughWhenFlow(runtime, "98201", "98202", day(2), day(2), "98203");
 
-        String date = "2026-11-22";
+        String date = day(2);
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98211"));
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98212"));
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98211"));
@@ -1954,15 +1881,793 @@ class FullFlowTest {
         runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), date, "98214"));
 
         Poll updated = pollStore.findById(poll.getId()).orElseThrow();
-        assertThat(updated.getSelections().getOrDefault(date, Set.of())).containsExactlyInAnyOrder("98212", "98213");
+        assertThat(updated.votersFor(dayDate(2))).containsExactlyInAnyOrder("98212", "98213");
         assertThat(updated.voters()).containsExactlyInAnyOrder("98212", "98213");
+        runtime.close();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Polls belong to the guild they were created in
+    // ---------------------------------------------------------------------------------------------
+
+    /** Regression: the list used to show every open poll the bot knew about, whatever the server. */
+    @Test
+    void pollList_onlyShowsPollsOfTheGuildTheCommandWasUsedIn() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        Poll ours = createPollThroughWhenFlow(runtime, "list-user-ours", "91011", FLOW_GUILD_ID, day(2), day(3), "91013");
+        Poll theirs = createPollThroughWhenFlow(runtime, "list-user-theirs", "91012", "99002", day(2), day(3), "91014");
+
+        ChatInputInteractionEvent event = pollListEvent();
+        runtime.slashEvents().tryEmitNext(event);
+
+        ArgumentCaptor<String> replyCaptor = ArgumentCaptor.forClass(String.class);
+        verify(event.reply().withEphemeral(true), timeout(1000)).withContent(replyCaptor.capture());
+        assertThat(replyCaptor.getValue()).contains("#" + ours.getId() + " in <#91011>");
+        assertThat(replyCaptor.getValue()).doesNotContain(theirs.getId()).doesNotContain("91012");
+
+        runtime.close();
+    }
+
+    @Test
+    void pollRepost_whenPollBelongsToAnotherGuild_isUnknownHere() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String creatorId = "repost-foreign-creator";
+        Poll foreign = pollStore.createPoll("93041", "99002", creatorId, List.of(dayDate(2)), null);
+        MessageChannel destination = postableChannel("93042", "93043");
+
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(client, foreign.getId(), "93042", creatorId, "93044", destination);
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent.reply().withEphemeral(true), timeout(1000)).withContent("Unknown poll id");
+        verify(destination, never()).createMessage(anyString());
+        runtime.close();
+    }
+
+    @Test
+    void readyReconciliation_pollWithoutGuild_learnsItFromItsChannel() throws Exception {
+        Poll legacy = pollStore.createPoll("95061", "95062", List.of(dayDate(2)), null);
+        pollStore.setMessageAndChannel(legacy.getId(), "95061", "95063");
+        GuildMessageChannel channel = guildChannel("95061", "99007");
+        when(channel.getMessageById(Snowflake.of("95063"))).thenReturn(Mono.just(mock(Message.class)));
+
+        FlowRuntime runtime = createRuntime();
+        ReadyEvent readyEvent = mock(ReadyEvent.class);
+        when(readyEvent.getClient()).thenReturn(client);
+        runtime.readyEvents().tryEmitNext(readyEvent);
+
+        Poll reconciled = pollStore.findById(legacy.getId()).orElseThrow();
+        assertThat(reconciled.getGuildId()).isEqualTo("99007");
+        assertThat(reconciled.isClosed()).isFalse();
+        runtime.close();
+    }
+
+    @Test
+    void readyReconciliation_pollThatKnowsItsGuild_keepsIt() throws Exception {
+        Poll poll = pollStore.createPoll("95071", "99008", "95072", List.of(dayDate(2)), null);
+        pollStore.setMessageAndChannel(poll.getId(), "95071", "95073");
+        GuildMessageChannel channel = guildChannel("95071", "99009");
+        when(channel.getMessageById(Snowflake.of("95073"))).thenReturn(Mono.just(mock(Message.class)));
+
+        FlowRuntime runtime = createRuntime();
+        ReadyEvent readyEvent = mock(ReadyEvent.class);
+        when(readyEvent.getClient()).thenReturn(client);
+        runtime.readyEvents().tryEmitNext(readyEvent);
+
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getGuildId()).isEqualTo("99008");
+        runtime.close();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Reposting only goes where the requester could have posted
+    // ---------------------------------------------------------------------------------------------
+
+    @Test
+    void pollRepost_whenRequesterMaySendInDestination_repostsThere() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String creatorId = "repost-allowed-creator";
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, "93051", day(2), day(3), "93053");
+        GuildMessageChannel destination = repostDestination("93052", FLOW_GUILD_ID, "93054",
+                PermissionSet.of(Permission.VIEW_CHANNEL, Permission.SEND_MESSAGES));
+
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), "93052", creatorId, "93051", destination);
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent, timeout(1000)).editReply("Poll reposted.");
+        awaitPollLinkedToMessage("93054");
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getChannelId()).isEqualTo("93052");
+        runtime.close();
+    }
+
+    /** Regression: a poll creator could make the bot post, mentions and all, in a read-only channel. */
+    @Test
+    void pollRepost_whenRequesterCannotSendMessagesInDestination_isRefused() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String creatorId = "repost-readonly-creator";
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, "93061", day(2), day(3), "93063");
+        GuildMessageChannel announcements = repostDestination("93062", FLOW_GUILD_ID, "93064",
+                PermissionSet.of(Permission.VIEW_CHANNEL));
+
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), "93062", creatorId, "93061", announcements);
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent, timeout(1000)).editReply("You need permission to send messages in the destination channel.");
+        verify(announcements, never()).createMessage(anyString());
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getMessageId()).isEqualTo("93063");
+        runtime.close();
+    }
+
+    @Test
+    void pollRepost_whenRequesterCannotSeeDestination_isRefused() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String creatorId = "repost-hidden-creator";
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, "93071", day(2), day(3), "93073");
+        GuildMessageChannel hidden = repostDestination("93072", FLOW_GUILD_ID, "93074",
+                PermissionSet.of(Permission.SEND_MESSAGES));
+
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), "93072", creatorId, "93071", hidden);
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent, timeout(1000)).editReply("You need permission to send messages in the destination channel.");
+        verify(hidden, never()).createMessage(anyString());
+        runtime.close();
+    }
+
+    @Test
+    void pollRepost_whenDestinationBelongsToAnotherGuild_isRefused() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String creatorId = "repost-elsewhere-creator";
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, "93081", day(2), day(3), "93083");
+        GuildMessageChannel elsewhere = repostDestination("93082", "99002", "93084",
+                PermissionSet.of(Permission.VIEW_CHANNEL, Permission.SEND_MESSAGES));
+
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(client, poll.getId(), "93082", creatorId, "93081", elsewhere);
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent, timeout(1000)).editReply("You need permission to send messages in the destination channel.");
+        verify(elsewhere, never()).createMessage(anyString());
+        runtime.close();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The hourly sweep: expiry first, then reminders
+    // ---------------------------------------------------------------------------------------------
+
+    /** Regression: polls never expired, so their non-responders were reminded for ever. */
+    @Test
+    void hourlySweep_pollWhoseDatesHaveAllPassed_isClosedAndNobodyIsReminded() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        Poll poll = pollStore.createPoll("96011", FLOW_GUILD_ID, "96012", List.of(dayDate(0), dayDate(1)), null);
+        pollStore.setMessageAndChannel(poll.getId(), "96011", "96013");
+        pollStore.setReminderMessageId(poll.getId(), "96014");
+        clock.advance(Duration.ofDays(3));
+
+        GuildMessageChannel channel = guildChannel("96011", FLOW_GUILD_ID, member("96015", Set.of()));
+        MessageEditMono pollMessageEdit = editableMessage(channel, "96013");
+        Message reminder = deletableMessage(channel, "96014");
+
+        runtime.context().getBean(ReminderScheduler.class).runSweep();
+
+        awaitPollClosedState(poll.getId(), true);
+        verify(pollMessageEdit, timeout(1000)).withContentOrNull(contains("Poll (closed)"));
+        verify(reminder, timeout(1000)).delete();
+        verify(channel, never()).createMessage(anyString());
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getReminderMessageId()).isNull();
+        runtime.close();
+    }
+
+    @Test
+    void hourlySweep_pollWithUpcomingDates_staysOpenAndRemindsWhoHasNotAnswered() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        // Its first date has passed, but there is still a date left to answer for.
+        Poll poll = pollStore.createPoll("96021", FLOW_GUILD_ID, "96022", List.of(dayDate(0), dayDate(2)), null);
+        clock.advance(Duration.ofDays(1));
+
+        GuildMessageChannel channel = guildChannel("96021", FLOW_GUILD_ID, member("96023", Set.of()));
+        MessageCreateMono reminderMono = completedMessageCreateMono("96024");
+        when(channel.createMessage(anyString())).thenReturn(reminderMono);
+
+        runtime.context().getBean(ReminderScheduler.class).runSweep();
+
+        verify(channel, timeout(1000)).createMessage(contains("<@96023>"));
+        Poll reminded = pollStore.findById(poll.getId()).orElseThrow();
+        assertThat(reminded.isClosed()).isFalse();
+        assertThat(reminded.getReminderMessageId()).isEqualTo("96024");
+        assertThat(reminded.getLastRemindedAt()).isEqualTo(clock.millis());
+
+        // The reminder is remembered on the poll, so the next sweep an hour later stays quiet.
+        clock.advance(Duration.ofHours(1));
+        runtime.context().getBean(ReminderScheduler.class).runSweep();
+        verify(channel, times(1)).createMessage(anyString());
+        runtime.close();
+    }
+
+    /** Regression: a poll posted at 13:59 used to get its first "please respond" at 14:00. */
+    @Test
+    void hourlySweep_pollCreatedMomentsAgo_isNotRemindedYet() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        Poll poll = pollStore.createPoll("96031", FLOW_GUILD_ID, "96032", List.of(dayDate(5)), null);
+        GuildMessageChannel channel = guildChannel("96031", FLOW_GUILD_ID, member("96033", Set.of()));
+        MessageCreateMono reminderMono = completedMessageCreateMono("96034");
+        when(channel.createMessage(anyString())).thenReturn(reminderMono);
+
+        runtime.context().getBean(ReminderScheduler.class).runSweep();
+
+        verify(channel, never()).createMessage(anyString());
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getLastRemindedAt()).isNull();
+
+        // An admin asking for a reminder right now is a different matter.
+        runtime.slashEvents().tryEmitNext(remindNowEvent("96031", "96035", FLOW_GUILD_ID));
+        verify(channel, timeout(1000)).createMessage(contains("<@96033>"));
+        runtime.close();
+    }
+
+    /** The cooldown is measured from the poll's creation: still quiet just before five minutes, reminded after. */
+    @Test
+    void hourlySweep_newPollCooldown_endsFiveMinutesAfterCreation() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        Poll poll = pollStore.createPoll("96051", FLOW_GUILD_ID, "96052", List.of(dayDate(5)), null);
+        GuildMessageChannel channel = guildChannel("96051", FLOW_GUILD_ID, member("96053", Set.of()));
+        MessageCreateMono reminderMono = completedMessageCreateMono("96054");
+        when(channel.createMessage(anyString())).thenReturn(reminderMono);
+        ReminderScheduler sweeps = runtime.context().getBean(ReminderScheduler.class);
+
+        clock.advance(Duration.ofMinutes(5).minusSeconds(1));
+        sweeps.runSweep();
+        verify(channel, never()).createMessage(anyString());
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getLastRemindedAt()).isNull();
+
+        clock.advance(Duration.ofSeconds(1));
+        sweeps.runSweep();
+        verify(channel, timeout(1000)).createMessage(contains("<@96053>"));
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getLastRemindedAt()).isEqualTo(clock.millis());
+        runtime.close();
+    }
+
+    @Test
+    void hourlySweep_pollOnItsLastDate_staysOpenAndIsClosedOnceTheNextUtcDayBegins() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        clock.set(Instant.parse("2026-04-20T09:00:00Z"));
+        Poll poll = pollStore.createPoll("96061", FLOW_GUILD_ID, "96062", List.of(dayDate(0)), null);
+        pollStore.setMessageAndChannel(poll.getId(), "96061", "96063");
+        GuildMessageChannel channel = guildChannel("96061", FLOW_GUILD_ID);
+        MessageEditMono pollMessageEdit = editableMessage(channel, "96063");
+        ReminderScheduler sweeps = runtime.context().getBean(ReminderScheduler.class);
+
+        clock.set(Instant.parse("2026-04-20T23:00:00Z"));
+        sweeps.runSweep();
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isFalse();
+
+        clock.set(Instant.parse("2026-04-21T00:00:00Z"));
+        sweeps.runSweep();
+        awaitPollClosedState(poll.getId(), true);
+        verify(pollMessageEdit, timeout(1000)).withContentOrNull(contains("Poll (closed)"));
+        runtime.close();
+    }
+
+    /** Slots are anchored at the start time, so a 24 hour interval starting at 18:00 means 18:00 every day. */
+    @Test
+    void hourlySweep_withStartTime_remindsOncePerSlotAtTheStartTime() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        clock.set(Instant.parse("2026-04-20T09:00:00Z"));
+        ChatInputInteractionEvent configure = configRemindersEvent("set", null, 24L, "18:00", "96071", "96072");
+        runtime.slashEvents().tryEmitNext(configure);
+        verify(configure.reply().withEphemeral(true), timeout(1000)).withContent("Reminders config updated.");
+        Poll poll = pollStore.createPoll("96072", FLOW_GUILD_ID, "96073", List.of(dayDate(5)), null);
+        GuildMessageChannel channel = guildChannel("96072", FLOW_GUILD_ID, member("96074", Set.of()));
+        MessageCreateMono reminderMono = completedMessageCreateMono("96075");
+        when(channel.createMessage(anyString())).thenReturn(reminderMono);
+        ReminderScheduler sweeps = runtime.context().getBean(ReminderScheduler.class);
+
+        clock.set(Instant.parse("2026-04-20T17:00:00Z"));
+        sweeps.runSweep();
+        verify(channel, never()).createMessage(anyString());
+
+        clock.set(Instant.parse("2026-04-20T18:00:00Z"));
+        sweeps.runSweep();
+        verify(channel, timeout(1000).times(1)).createMessage(contains("<@96074>"));
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().getLastRemindedAt()).isEqualTo(clock.millis());
+
+        clock.set(Instant.parse("2026-04-20T18:30:00Z"));
+        sweeps.runSweep();
+        verify(channel, times(1)).createMessage(anyString());
+
+        clock.set(Instant.parse("2026-04-21T18:00:00Z"));
+        sweeps.runSweep();
+        verify(channel, timeout(1000).times(2)).createMessage(contains("<@96074>"));
+        runtime.close();
+    }
+
+    /**
+     * Regression: settings used to be looked up by guild and channel, and a failed guild lookup fell
+     * back to the defaults - which sent reminders in channels that had switched them off.
+     */
+    @Test
+    void hourlySweep_whenGuildLookupFails_stillHonoursDisabledReminders() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        ChatInputInteractionEvent disable = configRemindersEvent("set", false, null, null, "96041", "96042");
+        runtime.slashEvents().tryEmitNext(disable);
+        verify(disable.reply().withEphemeral(true), timeout(1000)).withContent("Reminders config updated.");
+
+        Poll poll = pollStore.createPoll("96042", FLOW_GUILD_ID, "96043", List.of(dayDate(5)), null);
+        clock.advance(Duration.ofDays(2));
+        GuildMessageChannel channel = guildChannel("96042", FLOW_GUILD_ID, member("96044", Set.of()));
+        MessageCreateMono reminderMono = completedMessageCreateMono("96045");
+        when(channel.getGuild()).thenReturn(Mono.error(new RuntimeException("503 from Discord")));
+        when(channel.createMessage(anyString())).thenReturn(reminderMono);
+
+        runtime.context().getBean(ReminderScheduler.class).runSweep();
+
+        verify(channel, never()).createMessage(anyString());
+        runtime.close();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The poll message does not depend on the member list
+    // ---------------------------------------------------------------------------------------------
+
+    /** Regression: a failed member lookup aborted the whole refresh, so the vote never showed up. */
+    @Test
+    void pollVoting_whenMemberListCannotBeLoaded_stillRefreshesThePollMessage() throws Exception {
+        withImmediatePollRefresh(() -> {
+            FlowRuntime runtime = createRuntime();
+            Poll poll = pollStore.createPoll("92031", FLOW_GUILD_ID, "92032", List.of(dayDate(5)), null);
+            pollStore.setMessageAndChannel(poll.getId(), "92031", "92033");
+            GuildMessageChannel channel = guildChannel("92031", FLOW_GUILD_ID);
+            when(channel.getMembers()).thenReturn(Flux.error(new RuntimeException("member chunk timed out")));
+            MessageEditMono pollMessageEdit = editableMessage(channel, "92033");
+
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), day(5), "92034"));
+
+            verify(pollMessageEdit, timeout(1500)).withContentOrNull(contains("<@92034>"));
+            assertThat(pollStore.findById(poll.getId()).orElseThrow().voters()).containsExactly("92034");
+            runtime.close();
+        });
+    }
+
+    @Test
+    void highLevelWhenFlow_whenMemberListCannotBeLoaded_stillPostsThePoll() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        GuildMessageChannel channel = guildChannel("97101", FLOW_GUILD_ID);
+        when(channel.getMembers()).thenReturn(Flux.error(new RuntimeException("member chunk timed out")));
+
+        Poll poll = createPollThroughWhenFlow(runtime, "97102", "97101", day(2), day(3), "97103");
+
+        assertThat(poll.getMessageId()).isEqualTo("97103");
+        assertThat(poll.getGuildId()).isEqualTo(FLOW_GUILD_ID);
+        runtime.close();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // /config applies all of its options or none
+    // ---------------------------------------------------------------------------------------------
+
+    /** Regression: the valid options were saved before the invalid one was rejected. */
+    @Test
+    void configReminders_whenOneOptionIsInvalid_appliesNoneOfThem() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent rejected = configRemindersEvent("set", false, 6L, "08:30", "config-user", "92021");
+        runtime.slashEvents().tryEmitNext(rejected);
+
+        verify(rejected.reply().withEphemeral(true), timeout(1000))
+                .withContent("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
+        assertThat(pollStore.getChannelConfig("92021", ChannelConfigKeys.REMINDERS_ENABLED)).isEmpty();
+        assertThat(pollStore.getChannelConfig("92021", ChannelConfigKeys.REMINDERS_INTERVAL_HOURS)).isEmpty();
+        runtime.close();
+    }
+
+    @Test
+    void configReady_whenDelayIsInvalid_doesNotApplyTheEnabledFlag() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent rejected = configReadyEvent("set", false, "soon", "config-user", "92022");
+        runtime.slashEvents().tryEmitNext(rejected);
+
+        verify(rejected.reply().withEphemeral(true), timeout(1000))
+                .withContent("Invalid delay. Use number (minutes) or units like 30s, 5m, 1h, 1d.");
+        assertThat(pollStore.getChannelConfig("92022", ChannelConfigKeys.READY_ENABLED)).isEmpty();
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_twoSetupsBySameUserInSameChannel_stayIndependentWhenFinishedInOrder() throws Exception {
+        assertTwoParallelSetupsStayIndependent(true);
+    }
+
+    @Test
+    void highLevelWhenFlow_twoSetupsBySameUserInSameChannel_stayIndependentWhenFinishedInReverseOrder() throws Exception {
+        assertTwoParallelSetupsStayIndependent(false);
+    }
+
+    private void assertTwoParallelSetupsStayIndependent(boolean finishFirstSetupFirst) throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98201";
+        String channelId = "98202";
+
+        SetupMenus setupA = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, "111", false));
+        SetupMenus setupB = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, "222", true));
+        SetupMenus pickedA = selectInFirstMenu(runtime, setupA, userId, day(2));
+        String firstB = setupB.first().getOptions().getFirst().getValue();
+        SetupMenus pickedB = selectInFirstMenu(runtime, setupB, userId, firstB);
+        String lastB = pickedB.last().getOptions().get(2).getValue();
+
+        MessageChannel channelForA = postableChannel(channelId, "98203");
+        MessageChannel channelForB = postableChannel(channelId, "98204");
+        SelectMenuInteractionEvent finishA = lastDateSelect(pickedA, userId, FLOW_GUILD_ID, day(4), channelForA);
+        SelectMenuInteractionEvent finishB = lastDateSelect(pickedB, userId, FLOW_GUILD_ID, lastB, channelForB);
+        runtime.selectEvents().tryEmitNext(finishFirstSetupFirst ? finishA : finishB);
+        runtime.selectEvents().tryEmitNext(finishFirstSetupFirst ? finishB : finishA);
+
+        awaitPollLinkedToMessage("98203");
+        awaitPollLinkedToMessage("98204");
+        Poll pollA = pollStore.findByMessageId("98203").orElseThrow();
+        Poll pollB = pollStore.findByMessageId("98204").orElseThrow();
+        assertThat(pollA.getRoleIds()).containsExactly("111");
+        assertThat(pollA.getDates()).containsExactly(dayDate(2), dayDate(3), dayDate(4));
+        assertThat(pollB.getRoleIds()).containsExactly("222");
+        assertThat(pollB.getDates()).hasSize(3).allSatisfy(date -> assertThat(DateUtil.isWeekend(date)).isTrue());
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_weekendsOnly_isCarriedThroughPagingAndSelectionToTheCreatedPoll() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98211";
+
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, null, true));
+        SetupMenus nextPage = selectInFirstMenu(runtime, setup, userId, InteractionIds.NAV_FIRST_NEXT);
+        List<String> offered = nextPage.first().getOptions().stream().map(SelectMenu.Option::getValue)
+                .filter(value -> !value.startsWith("__nav")).toList();
+        assertThat(offered).isNotEmpty().allSatisfy(offeredDate -> assertThat(DateUtil.isWeekend(date(offeredDate))).isTrue());
+
+        SetupMenus picked = selectInFirstMenu(runtime, nextPage, userId, offered.getFirst());
+        assertThat(picked.last().getOptions()).extracting(SelectMenu.Option::getValue)
+                .allSatisfy(lastOption -> assertThat(DateUtil.isWeekend(date(lastOption))).isTrue());
+        String lastDate = picked.last().getOptions().get(3).getValue();
+
+        MessageChannel channel = postableChannel("98212", "98213");
+        runtime.selectEvents().tryEmitNext(lastDateSelect(picked, userId, FLOW_GUILD_ID, lastDate, channel));
+
+        awaitPollLinkedToMessage("98213");
+        Poll poll = pollStore.findByMessageId("98213").orElseThrow();
+        assertThat(poll.getDates()).hasSize(4).startsWith(date(offered.getFirst())).endsWith(date(lastDate))
+                .allSatisfy(date -> assertThat(DateUtil.isWeekend(date)).isTrue());
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenExplicitRoleIsGiven_theChannelDefaultRoleDoesNotOverrideIt() throws Exception {
+        String channelId = "98222";
+        pollStore.setChannelConfig(channelId, ChannelConfigKeys.DEFAULT_ROLE, "888");
+        FlowRuntime runtime = createRuntime();
+        String userId = "98221";
+
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, "777"));
+        SetupMenus picked = selectInFirstMenu(runtime, setup, userId, day(2));
+        runtime.selectEvents().tryEmitNext(lastDateSelect(picked, userId, FLOW_GUILD_ID, day(3), postableChannel(channelId, "98223")));
+
+        awaitPollLinkedToMessage("98223");
+        assertThat(pollStore.findByMessageId("98223").orElseThrow().getRoleIds()).containsExactly("777");
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenNoRoleIsGivenAndNoDefaultExists_createsPollWithoutRole() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98231";
+
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, null));
+        SetupMenus picked = selectInFirstMenu(runtime, setup, userId, day(2));
+        runtime.selectEvents().tryEmitNext(lastDateSelect(picked, userId, FLOW_GUILD_ID, day(3), postableChannel("98232", "98233")));
+
+        awaitPollLinkedToMessage("98233");
+        assertThat(pollStore.findByMessageId("98233").orElseThrow().getRoleIds()).isEmpty();
+        runtime.close();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Known issues. Each test states the behaviour the bot should have and fails today; remove the
+    // @Disabled together with the fix.
+    // ---------------------------------------------------------------------------------------------
+
+    @Test
+    @Disabled("Known issue: a failed vote replies with the raw exception message from the store")
+    void pollControls_toggle_whenStoreFails_doesNotShowInternalErrorDetailsToTheUser() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        Poll poll = pollStore.createPoll("98011", "98012", List.of(dayDate(5)), null);
+        pollStore.close();
+
+        ButtonInteractionEvent vote = voteEvent(poll.getId(), day(5), "98013");
+        InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
+        when(vote.reply()).thenReturn(replyMono);
+        when(replyMono.withEphemeral(true)).thenReturn(replyMono);
+        when(replyMono.withContent(anyString())).thenReturn(replyMono);
+        runtime.buttonEvents().tryEmitNext(vote);
+
+        ArgumentCaptor<String> contentCaptor = ArgumentCaptor.forClass(String.class);
+        verify(replyMono, timeout(1000)).withContent(contentCaptor.capture());
+        assertThat(contentCaptor.getValue())
+                .doesNotContainIgnoringCase("database")
+                .doesNotContainIgnoringCase("sql")
+                .doesNotContainIgnoringCase("connection");
+        runtime.close();
+    }
+
+    @Test
+    @Timeout(15)
+    void highLevelWhenFlow_whenSetupIsCompletedAfterARestart_keepsTheRoleAndTheWeekendsOnlyChoice() {
+        FlowRuntime beforeRestart = createRuntime();
+        String userId = "98021";
+
+        SetupMenus setup = startSetup(beforeRestart, whenCommand(userId, FLOW_GUILD_ID, "777", true));
+        String firstDate = setup.first().getOptions().getFirst().getValue();
+        SetupMenus afterFirst = selectInFirstMenu(beforeRestart, setup, userId, firstDate);
+        String lastDate = afterFirst.last().getOptions().get(2).getValue();
+        beforeRestart.close();
+
+        // The menus on screen are all that is left of the setup; the new process has never seen it.
+        FlowRuntime afterRestart = restartRuntime();
+        MessageChannel channel = postableChannel("98022", "98023");
+        afterRestart.selectEvents().tryEmitNext(lastDateSelect(afterFirst, userId, FLOW_GUILD_ID, lastDate, channel));
+
+        verify(channel, timeout(1000)).createMessage(startsWith("<@&777>\nPoll\n"));
+        Poll poll = pollStore.findByMessageId("98023").orElseThrow();
+        assertThat(poll.getRoleIds()).containsExactly("777");
+        assertThat(poll.getDates()).hasSize(3).allSatisfy(date -> assertThat(DateUtil.isWeekend(date)).isTrue());
+        afterRestart.close();
+    }
+
+    @Test
+    @Disabled("Known issue: closing a poll by hand leaves its \"please respond\" reminder in the channel")
+    @SuppressWarnings("unchecked")
+    void pollControls_closePoll_removesItsOutstandingReminderMessage() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String creatorId = "98031";
+        Poll poll = pollStore.createPoll("98032", FLOW_GUILD_ID, creatorId, List.of(dayDate(5)), null);
+        pollStore.setMessageAndChannel(poll.getId(), "98032", "98033");
+        pollStore.setReminderMessageId(poll.getId(), "98034");
+        GuildMessageChannel channel = guildChannel("98032", FLOW_GUILD_ID);
+        Message reminder = deletableMessage(channel, "98034");
+
+        ButtonInteractionEvent closeEvent = closeButtonEvent(poll.getId(), creatorId, PermissionSet.none());
+        InteractionCallbackSpecDeferEditMono closeDeferMono = mock(InteractionCallbackSpecDeferEditMono.class);
+        when(closeEvent.deferEdit()).thenReturn(closeDeferMono);
+        when(closeDeferMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        runtime.buttonEvents().tryEmitNext(closeEvent);
+
+        assertThat(pollStore.findById(poll.getId()).orElseThrow().isClosed()).isTrue();
+        verify(reminder, timeout(1000)).delete();
+        runtime.close();
+    }
+
+    @Test
+    @Disabled("Known issue: when the poll message cannot be posted the user is left with the setup menus and no explanation")
+    void highLevelWhenFlow_whenPollPostFails_tellsTheUser() {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98041";
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, null));
+        SetupMenus afterFirst = selectInFirstMenu(runtime, setup, userId, day(2));
+
+        MessageChannel channel = mock(MessageChannel.class);
+        MessageCreateMono denied = failedMessageCreateMono(new RuntimeException("Missing Permissions"));
+        when(channel.getId()).thenReturn(Snowflake.of("98042"));
+        when(channel.createMessage(anyString())).thenReturn(denied);
+        SelectMenuInteractionEvent lastSelect = lastDateSelect(afterFirst, userId, FLOW_GUILD_ID, day(3), channel);
+        runtime.selectEvents().tryEmitNext(lastSelect);
+
+        assertThat(pollStore.openPolls()).isEmpty();
+        // Editing the setup reply or sending a follow-up would both do.
+        assertThat(mockingDetails(lastSelect).getInvocations())
+                .extracting(invocation -> invocation.getMethod().getName())
+                .containsAnyOf("editReply", "createFollowup", "reply");
+        runtime.close();
+    }
+
+    @Test
+    @Disabled("Known issue: /when works in a direct message, where the resulting poll can never refresh or remind")
+    void highLevelWhenFlow_inADirectMessage_isRefused() {
+        FlowRuntime runtime = createRuntime();
+
+        ChatInputInteractionEvent slashWhen = whenCommand("98051", null, null);
+        runtime.slashEvents().tryEmitNext(slashWhen);
+
+        verify(slashWhen.reply().withEphemeral(true), never()).withContent("Select a date range");
+        runtime.close();
+    }
+
+    @Test
+    @Disabled("Known issue: a poll scoped to @everyone (role id = guild id) matches no member, so nobody is reminded")
+    void remindNow_pollScopedToTheEveryoneRole_mentionsEveryChannelMember() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String guildId = "99061";
+        pollStore.createPoll("98061", guildId, "98062", List.of(dayDate(5)), Set.of(guildId));
+        // Members never list @everyone among their roles.
+        Member everyoneOnly = member("98063", Set.of());
+        when(everyoneOnly.getGuildId()).thenReturn(Snowflake.of(guildId));
+        GuildMessageChannel channel = guildChannel("98061", guildId, everyoneOnly);
+        MessageCreateMono reminderMono = completedMessageCreateMono("98064");
+        when(channel.createMessage(anyString())).thenReturn(reminderMono);
+
+        runtime.slashEvents().tryEmitNext(remindNowEvent("98061", "98062", guildId));
+
+        verify(channel, timeout(1000)).createMessage(contains("<@98063>"));
+        runtime.close();
+    }
+
+    @Test
+    @Timeout(15)
+    @Disabled("Known issue: an \"everyone has responded\" notification waiting out its quiet period is lost on restart")
+    void readyNotification_armedBeforeARestart_isStillSentAfterwards() throws Exception {
+        withImmediatePollRefresh(() -> {
+            pollStore.setChannelConfig("98071", ChannelConfigKeys.READY_DELAY_MS, "1500");
+            Poll poll = pollStore.createPoll("98071", FLOW_GUILD_ID, "98072", List.of(dayDate(5)), null);
+            pollStore.setMessageAndChannel(poll.getId(), "98071", "98073");
+            GuildMessageChannel channel = guildChannel("98071", FLOW_GUILD_ID, member("98074", Set.of()));
+            editableMessage(channel, "98073");
+            MessageCreateMono allSet = completedMessageCreateMono("98075");
+            when(allSet.then()).thenReturn(Mono.empty());
+            when(channel.createMessage(startsWith("All set"))).thenReturn(allSet);
+
+            FlowRuntime beforeRestart = createRuntime();
+            // The only eligible member answers, which arms the notification.
+            beforeRestart.buttonEvents().tryEmitNext(voteEvent(poll.getId(), day(5), "98074"));
+            beforeRestart.close();
+
+            FlowRuntime afterRestart = restartRuntime();
+            ReadyEvent readyEvent = mock(ReadyEvent.class);
+            when(readyEvent.getClient()).thenReturn(client);
+            afterRestart.readyEvents().tryEmitNext(readyEvent);
+
+            verify(channel, timeout(5000)).createMessage(startsWith("All set"));
+            afterRestart.close();
+        });
+    }
+
+    /** A new process: a fresh application context listening to its own gateway connection. */
+    private FlowRuntime restartRuntime() {
+        readyEvents = Sinks.many().multicast().onBackpressureBuffer();
+        slashEvents = Sinks.many().multicast().onBackpressureBuffer();
+        selectEvents = Sinks.many().multicast().onBackpressureBuffer();
+        buttonEvents = Sinks.many().multicast().onBackpressureBuffer();
+        messageEvents = Sinks.many().multicast().onBackpressureBuffer();
+        wireGatewayEvents();
+        return createRuntime();
+    }
+
+    @Test
+    @Timeout(15)
+    @Disabled("Known issue: a notification already waiting out its quiet period is sent even if ready notifications get disabled meanwhile")
+    void readyNotification_disabledDuringItsQuietPeriod_isNotSent() throws Exception {
+        withImmediatePollRefresh(() -> {
+            pollStore.setChannelConfig("98081", ChannelConfigKeys.READY_DELAY_MS, "1500");
+            Poll poll = pollStore.createPoll("98081", FLOW_GUILD_ID, "98082", List.of(dayDate(5)), null);
+            pollStore.setMessageAndChannel(poll.getId(), "98081", "98083");
+            GuildMessageChannel channel = guildChannel("98081", FLOW_GUILD_ID, member("98084", Set.of()));
+            editableMessage(channel, "98083");
+            MessageCreateMono allSet = completedMessageCreateMono("98085");
+            when(allSet.then()).thenReturn(Mono.empty());
+            when(channel.createMessage(startsWith("All set"))).thenReturn(allSet);
+
+            FlowRuntime runtime = createRuntime();
+            runtime.buttonEvents().tryEmitNext(voteEvent(poll.getId(), day(5), "98084"));
+
+            ChatInputInteractionEvent disable = configReadyEvent("set", false, null, "98082", "98081");
+            runtime.slashEvents().tryEmitNext(disable);
+            verify(disable.reply().withEphemeral(true), timeout(1000)).withContent("Ready config updated.");
+
+            Thread.sleep(3000);
+            verify(channel, never()).createMessage(startsWith("All set"));
+            runtime.close();
+        });
+    }
+
+    @Test
+    @Disabled("Known issue: when a reminder needs several messages only the first is tracked, so the rest are never cleaned up")
+    void remindNow_reminderThatNeededSeveralMessages_isRemovedCompletelyByTheNextReminder() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        pollStore.createPoll("98091", FLOW_GUILD_ID, "98092", List.of(dayDate(5)), null);
+
+        Member[] members = new Member[200];
+        for (int i = 0; i < members.length; i++) {
+            members[i] = member(Long.toString(1_000_000_000_000_000_000L + i), Set.of());
+        }
+        GuildMessageChannel channel = guildChannel("98091", FLOW_GUILD_ID, members);
+        MessageCreateMono first1 = completedMessageCreateMono("98101");
+        MessageCreateMono first2 = completedMessageCreateMono("98102");
+        MessageCreateMono first3 = completedMessageCreateMono("98103");
+        MessageCreateMono second1 = completedMessageCreateMono("98201");
+        MessageCreateMono second2 = completedMessageCreateMono("98202");
+        MessageCreateMono second3 = completedMessageCreateMono("98203");
+        when(channel.createMessage(anyString())).thenReturn(first1, first2, first3, second1, second2, second3);
+        Message tracked = deletableMessage(channel, "98101");
+        Message untrackedA = deletableMessage(channel, "98102");
+        Message untrackedB = deletableMessage(channel, "98103");
+
+        runtime.slashEvents().tryEmitNext(remindNowEvent("98091", "98092", FLOW_GUILD_ID));
+        verify(channel, timeout(1000).times(3)).createMessage(anyString());
+        runtime.slashEvents().tryEmitNext(remindNowEvent("98091", "98092", FLOW_GUILD_ID));
+        verify(channel, timeout(1000).times(6)).createMessage(anyString());
+
+        verify(tracked).delete();
+        verify(untrackedA).delete();
+        verify(untrackedB).delete();
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_firstDateNavigation_afterAFirstDateWasPicked_keepsLastDateMenuUsable() {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98111";
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, null));
+        SetupMenus picked = selectInFirstMenu(runtime, setup, userId, day(2));
+
+        SetupMenus nextPage = selectInFirstMenu(runtime, picked, userId, InteractionIds.NAV_FIRST_NEXT);
+
+        // The first menu still announces the chosen first date, so the last one must stay usable.
+        assertThat(nextPage.first().getPlaceholder().orElse("")).startsWith("First date: ");
+        assertThat(nextPage.first().getOptions().getFirst().getValue()).isEqualTo(InteractionIds.NAV_FIRST_PREV);
+        assertThat(nextPage.last().isDisabled()).isFalse();
+        assertThat(nextPage.last().getOptions().getFirst().getValue()).isEqualTo(day(2));
+
+        // ...and going back shows the chosen date as the selected entry again.
+        SetupMenus back = selectInFirstMenu(runtime, nextPage, userId, InteractionIds.NAV_FIRST_PREV);
+        assertThat(back.first().getOptions()).filteredOn(SelectMenu.Option::isDefault)
+                .extracting(SelectMenu.Option::getValue).containsExactly(day(2));
+        assertThat(back.last().isDisabled()).isFalse();
+        runtime.close();
+    }
+
+    @Test
+    @Disabled("Known issue: /poll list prints ids as \"#id\", but /poll repost only accepts the bare id")
+    void pollRepost_acceptsTheIdExactlyAsPollListPrintsIt() throws Exception {
+        FlowRuntime runtime = createRuntime();
+        String creatorId = "98121";
+        Poll poll = createPollThroughWhenFlow(runtime, creatorId, "98122", day(2), day(3), "98123");
+        MessageChannel destination = postableChannel("98124", "98125");
+
+        ChatInputInteractionEvent repostEvent = pollRepostEvent(client, "#" + poll.getId(), "98124", creatorId, "98122", destination);
+        runtime.slashEvents().tryEmitNext(repostEvent);
+
+        verify(repostEvent, timeout(1000)).editReply("Poll reposted.");
+        runtime.close();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenFirstSelectionIsNoLongerOnOffer_isRejected() {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98131";
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, null));
+
+        SelectMenuInteractionEvent stale = firstDateSelect(setup, userId, day(-1));
+        runtime.selectEvents().tryEmitNext(stale);
+
+        verify(stale.reply().withEphemeral(true), timeout(1000)).withContent("That date is no longer available. Run /when again.");
+        verify(stale, never()).edit();
+        runtime.close();
+    }
+
+    /** Regression: a setup message left open for days must not create a poll that starts in the past. */
+    @Test
+    void highLevelWhenFlow_whenLastDateMenuCarriesAFirstDateThatIsNoLongerOnOffer_createsNoPoll() {
+        FlowRuntime runtime = createRuntime();
+        String userId = "98141";
+        SetupMenus setup = startSetup(runtime, whenCommand(userId, FLOW_GUILD_ID, null));
+        SetupMenus yesterdaysSetup = new SetupMenus(setup.first(),
+                SelectMenu.of(new WhenSetup(null, false, 0, dayDate(-1)).lastCustomId(), setup.last().getOptions()));
+
+        SelectMenuInteractionEvent stale = lastDateSelect(yesterdaysSetup, userId, FLOW_GUILD_ID, day(2), postableChannel("98142", "98143"));
+        runtime.selectEvents().tryEmitNext(stale);
+
+        verify(stale.reply().withEphemeral(true), timeout(1000)).withContent("That date is no longer available. Run /when again.");
+        verify(stale, never()).deferEdit();
+        assertThat(pollStore.openPolls()).isEmpty();
         runtime.close();
     }
 
     private FlowRuntime createRuntime() {
         AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.getDefaultListableBeanFactory().registerSingleton("clock", clock);
         context.getDefaultListableBeanFactory().registerSingleton("pollStore", pollStore);
-        context.registerBean(SessionStore.class, SessionStore::new);
         context.getDefaultListableBeanFactory().registerSingleton("gatewayDiscordClient", client);
         RestClient restClient = mock(RestClient.class);
         context.getDefaultListableBeanFactory().registerSingleton("restClient", restClient);
@@ -1989,6 +2694,7 @@ class FullFlowTest {
         when(event.getCommandName()).thenReturn("poll");
         when(sub.getName()).thenReturn("list");
         when(event.getOptions()).thenReturn(List.of(sub));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of(FLOW_GUILD_ID)));
         return event;
     }
 
@@ -2098,7 +2804,7 @@ class FullFlowTest {
         when(channelValue.asChannel().ofType(MessageChannel.class)).thenReturn(Mono.just(destination));
         when(destination.getId()).thenReturn(Snowflake.of(destinationChannelId));
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of(channelId));
-        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("99301")));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of(FLOW_GUILD_ID)));
         when(event.getClient()).thenReturn(client);
         when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
@@ -2127,7 +2833,7 @@ class FullFlowTest {
         when(sub.getOption("channel")).thenReturn(Optional.empty());
         when(event.getInteraction().getChannel().ofType(MessageChannel.class)).thenReturn(Mono.just(currentChannel));
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of(channelId));
-        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("99311")));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of(FLOW_GUILD_ID)));
         when(event.getClient()).thenReturn(client);
         when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
@@ -2158,7 +2864,7 @@ class FullFlowTest {
         when(channelOption.getValue()).thenReturn(Optional.of(channelValue));
         when(channelValue.asChannel().ofType(MessageChannel.class)).thenReturn(Mono.empty());
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of(channelId));
-        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("99321")));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of(FLOW_GUILD_ID)));
         when(event.getClient()).thenReturn(client);
         when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(event.getInteraction().getMember()).thenReturn(Optional.of(member));
@@ -2272,6 +2978,10 @@ class FullFlowTest {
         when(option.getValue()).thenReturn(Optional.of(optionValue));
         when(optionValue.asRole()).thenReturn(Mono.just(role));
         return option;
+    }
+
+    private static ButtonInteractionEvent voteEvent(String pollId, LocalDate date, String userId) {
+        return voteEvent(pollId, iso(date), userId);
     }
 
     private static ButtonInteractionEvent voteEvent(String pollId, String date, String userId) {
@@ -2427,6 +3137,174 @@ class FullFlowTest {
         }).when(createMono).subscribe((Subscriber<? super Message>) any());
         when(createMono.flatMap(any(Function.class))).thenReturn(Mono.error(error));
         return createMono;
+    }
+
+    /** An ISO date relative to today (UTC) on the bot's clock, so flows about "upcoming" or "past" dates stay that way. */
+    private String day(int offsetFromToday) {
+        return dayDate(offsetFromToday).toString();
+    }
+
+    /** The same day as {@link #day}, for what the domain works with rather than what Discord sends. */
+    private LocalDate dayDate(int offsetFromToday) {
+        return LocalDate.now(clock).plusDays(offsetFromToday);
+    }
+
+    private static List<String> isoDates(List<LocalDate> dates) {
+        return dates.stream().map(LocalDate::toString).toList();
+    }
+
+    private static String iso(LocalDate date) {
+        return date.toString();
+    }
+
+    /** A guild text channel the fake gateway resolves, with its guild and the members who can see it. */
+    private GuildMessageChannel guildChannel(String channelId, String guildId, Member... members) {
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        Guild guild = mock(Guild.class);
+        when(guild.getId()).thenReturn(Snowflake.of(guildId));
+        when(channel.getId()).thenReturn(Snowflake.of(channelId));
+        when(channel.getGuildId()).thenReturn(Snowflake.of(guildId));
+        when(channel.getGuild()).thenReturn(Mono.just(guild));
+        when(channel.getMembers()).thenReturn(Flux.just(members));
+        when(channel.getMessageById(any(Snowflake.class))).thenReturn(Mono.empty());
+        when(client.getChannelById(Snowflake.of(channelId))).thenReturn(Mono.<Channel>just(channel));
+        return channel;
+    }
+
+    /** A channel offered as a repost destination, in which the requester holds {@code requesterPermissions}. */
+    private static GuildMessageChannel repostDestination(String channelId, String guildId, String postedMessageId,
+                                                         PermissionSet requesterPermissions) {
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        MessageCreateMono createMono = completedMessageCreateMono(postedMessageId);
+        when(channel.getId()).thenReturn(Snowflake.of(channelId));
+        when(channel.getGuildId()).thenReturn(Snowflake.of(guildId));
+        when(channel.getEffectivePermissions(any(Snowflake.class))).thenReturn(Mono.just(requesterPermissions));
+        when(channel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.withComponents(anyList())).thenReturn(createMono);
+        return channel;
+    }
+
+    private static Message deletableMessage(GuildMessageChannel channel, String messageId) {
+        Message message = mock(Message.class);
+        when(message.delete()).thenReturn(Mono.empty());
+        when(channel.getMessageById(Snowflake.of(messageId))).thenReturn(Mono.just(message));
+        return message;
+    }
+
+    /** A message in {@code channel} whose edits succeed; the returned mono records what was written. */
+    private static MessageEditMono editableMessage(GuildMessageChannel channel, String messageId) {
+        Message message = mock(Message.class);
+        MessageEditMono editMono = mock(MessageEditMono.class);
+        when(message.edit()).thenReturn(editMono);
+        when(editMono.withContentOrNull(anyString())).thenReturn(editMono);
+        when(editMono.withComponents(anyList())).thenReturn(editMono);
+        when(editMono.withAttachmentsOrNull(anyList())).thenReturn(editMono);
+        when(editMono.withFiles(any(MessageCreateFields.File[].class))).thenReturn(editMono);
+        when(editMono.then()).thenReturn(Mono.empty());
+        when(channel.getMessageById(Snowflake.of(messageId))).thenReturn(Mono.just(message));
+        return editMono;
+    }
+
+    private static ChatInputInteractionEvent whenCommand(String userId, String guildId, String roleId) {
+        return whenCommand(userId, guildId, roleId, null);
+    }
+
+    private static ChatInputInteractionEvent whenCommand(String userId, String guildId, String roleId, Boolean weekendsOnly) {
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCommandName()).thenReturn("when");
+        when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.ofNullable(guildId).map(Snowflake::of));
+        when(event.getOptionAsSnowflake("role")).thenReturn(Optional.ofNullable(roleId).map(Snowflake::of));
+        when(event.getOptionAsBoolean("weekends_only")).thenReturn(Optional.ofNullable(weekendsOnly));
+        return event;
+    }
+
+    /** The two menus of a setup message, exactly as the bot rendered them. */
+    private record SetupMenus(SelectMenu first, SelectMenu last) {
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SetupMenus menusIn(List<?> components) {
+        List<ActionRow> rows = (List<ActionRow>) components;
+        return new SetupMenus((SelectMenu) rows.get(0).getChildren().getFirst(), (SelectMenu) rows.get(1).getChildren().getFirst());
+    }
+
+    /** Sends {@code slashWhen} and returns the menus of the ephemeral setup message the bot replied with. */
+    @SuppressWarnings("rawtypes")
+    private static SetupMenus startSetup(FlowRuntime runtime, ChatInputInteractionEvent slashWhen) {
+        runtime.slashEvents().tryEmitNext(slashWhen);
+        ArgumentCaptor<List> components = ArgumentCaptor.forClass(List.class);
+        verify(slashWhen.reply().withEphemeral(true).withContent("Select a date range"), timeout(1000)).withComponents(components.capture());
+        return menusIn(components.getValue());
+    }
+
+    /** The menus the bot put on the setup message when it answered {@code select} by editing it. */
+    @SuppressWarnings("rawtypes")
+    private static SetupMenus editedMenus(SelectMenuInteractionEvent select) {
+        ArgumentCaptor<List> components = ArgumentCaptor.forClass(List.class);
+        verify(select.edit().withContent("Select a date range"), timeout(1000)).withComponents(components.capture());
+        return menusIn(components.getValue());
+    }
+
+    /** A selection in the first-date menu, carrying the custom id the bot put on that menu. */
+    private static SelectMenuInteractionEvent firstDateSelect(SetupMenus menus, String userId, String... values) {
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(menus.first().getCustomId());
+        when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(event.getValues()).thenReturn(List.of(values));
+        return event;
+    }
+
+    /** Selects in the first-date menu and returns the menus the bot re-rendered in answer. */
+    private static SetupMenus selectInFirstMenu(FlowRuntime runtime, SetupMenus menus, String userId, String... values) {
+        SelectMenuInteractionEvent select = firstDateSelect(menus, userId, values);
+        runtime.selectEvents().tryEmitNext(select);
+        return editedMenus(select);
+    }
+
+    /** A selection in the last-date menu, carrying the custom id the bot put on that menu. */
+    @SuppressWarnings("unchecked")
+    private static SelectMenuInteractionEvent lastDateSelect(SetupMenus menus, String userId, String guildId, String value, MessageChannel channel) {
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
+        when(event.getCustomId()).thenReturn(menus.last().getCustomId());
+        when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.ofNullable(guildId).map(Snowflake::of));
+        when(event.getInteraction().getChannel()).thenReturn(Mono.just(channel));
+        when(event.getValues()).thenReturn(List.of(value));
+        when(event.deferEdit()).thenReturn(deferEditMono);
+        when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(event.deleteReply()).thenReturn(Mono.empty());
+        return event;
+    }
+
+    /** A plain channel a poll can be posted into; the post comes back with {@code postedMessageId}. */
+    private static MessageChannel postableChannel(String channelId, String postedMessageId) {
+        MessageChannel channel = mock(MessageChannel.class);
+        MessageCreateMono createMono = completedMessageCreateMono(postedMessageId);
+        when(channel.getId()).thenReturn(Snowflake.of(channelId));
+        when(channel.createMessage(anyString())).thenReturn(createMono);
+        when(createMono.withComponents(anyList())).thenReturn(createMono);
+        return channel;
+    }
+
+    private interface FlowScenario {
+        void run() throws Exception;
+    }
+
+    /** Runs {@code scenario} with vote refreshes applied at once instead of after the batching delay. */
+    private static void withImmediatePollRefresh(FlowScenario scenario) throws Exception {
+        String previousDelay = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+        System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "0");
+        try {
+            scenario.run();
+        } finally {
+            if (previousDelay == null) {
+                System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
+            } else {
+                System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", previousDelay);
+            }
+        }
     }
 
     private record FlowRuntime(

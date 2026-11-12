@@ -1,9 +1,7 @@
 package dev.fotoply.discord.service;
 
-import dev.fotoply.discord.listeners.PollAttachmentService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
-import dev.fotoply.discord.store.SessionStore;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.object.entity.Guild;
@@ -16,8 +14,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.jspecify.annotations.NonNull;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Clock;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -51,6 +51,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import org.mockito.ArgumentCaptor;
+import static dev.fotoply.discord.TestDates.dates;
+import static dev.fotoply.discord.TestDates.date;
 
 class PollUpdateBatchServiceTest {
 
@@ -61,15 +63,15 @@ class PollUpdateBatchServiceTest {
 
     private static PollUpdateBatchService newBatchUpdateService(PollService pollService, PollAttachmentService attachmentService, GatewayDiscordClient client) {
         ReminderService reminderService = mock(ReminderService.class);
-        when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
-        return new PollUpdateBatchService(pollService, attachmentService, reminderService, client);
+        when(reminderService.nonRespondersForDisplay(any())).thenReturn(Mono.just(Set.of()));
+        return new PollUpdateBatchService(pollService, new PollMessageService(reminderService, attachmentService, client), client);
     }
 
     private static PollUpdateBatchService newBatchUpdateService(PollService pollService, PollAttachmentService attachmentService, GatewayDiscordClient client, long delayMs) {
         return withBatchDelay(delayMs, () -> {
             ReminderService reminderService = mock(ReminderService.class);
-            when(reminderService.nonRespondersForPoll(any())).thenReturn(Mono.just(Set.of()));
-            return new PollUpdateBatchService(pollService, attachmentService, reminderService, client);
+            when(reminderService.nonRespondersForDisplay(any())).thenReturn(Mono.just(Set.of()));
+            return new PollUpdateBatchService(pollService, new PollMessageService(reminderService, attachmentService, client), client);
         });
     }
 
@@ -98,25 +100,24 @@ class PollUpdateBatchServiceTest {
         }
     }
 
-    /** Reminders are optional wiring; without them a refresh still renders, just with no footer. */
     @Test
-    void flushNow_whenReminderServiceAbsent_refreshesWithoutANonResponderFooter() {
+    void flushNow_whenThePollHasNoMessageYet_stillRecordsActivity() {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-no-reminders", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-no-reminders", "channel-1", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-no-reminders")).thenReturn(Optional.of(poll));
 
-        service = withBatchDelay(25L, () -> new PollUpdateBatchService(pollService, attachmentService, null, client));
+        service = newBatchUpdateService(pollService, attachmentService, client, 25L);
         service.flushNow("poll-no-reminders").block();
 
         verify(pollService, times(1)).recordPollActivity("poll-no-reminders");
     }
 
-    /** Without reminders wired in there is no non-responder footer, but the edit still has to happen. */
+    /** Nobody is waiting to vote, so there is no footer, but the edit still has to happen. */
     @Test
-    void flushNow_whenReminderServiceAbsent_editsTheMessageWithoutAFooter() {
+    void flushNow_whenNobodyIsPending_editsTheMessageWithoutFiles() {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
@@ -125,7 +126,7 @@ class PollUpdateBatchServiceTest {
         Guild guild = mock(Guild.class);
         MessageEditMono editMono = mock(MessageEditMono.class);
 
-        Poll poll = new Poll("poll-no-reminder-edit", "1001", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-no-reminder-edit", "1001", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         poll.setMessageId("2002");
         when(pollService.findPoll("poll-no-reminder-edit")).thenReturn(Optional.of(poll));
         when(attachmentService.buildGridImageFile(any(), any(), any())).thenReturn(Mono.just(Optional.empty()));
@@ -139,7 +140,7 @@ class PollUpdateBatchServiceTest {
         when(editMono.withAttachmentsOrNull(anyList())).thenReturn(editMono);
         when(editMono.then()).thenReturn(Mono.empty());
 
-        service = withBatchDelay(10L, () -> new PollUpdateBatchService(pollService, attachmentService, null, client));
+        service = newBatchUpdateService(pollService, attachmentService, client, 10L);
         service.flushNow("poll-no-reminder-edit").block();
 
         verify(editMono).withContentOrNull(anyString());
@@ -157,7 +158,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+        service = new PollUpdateBatchService(pollService, mock(PollMessageService.class), client) {
             @Override
             protected Mono<Void> flushPoll(String pollId) {
                 return Mono.error(new IllegalStateException("drain exploded"));
@@ -185,7 +186,7 @@ class PollUpdateBatchServiceTest {
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
         AtomicInteger flushAttempts = new AtomicInteger();
 
-        service = withBatchDelay(0L, () -> new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+        service = withBatchDelay(0L, () -> new PollUpdateBatchService(pollService, mock(PollMessageService.class), client) {
             @Override
             protected Mono<Void> flushPoll(String pollId) {
                 flushAttempts.incrementAndGet();
@@ -211,7 +212,7 @@ class PollUpdateBatchServiceTest {
         CountDownLatch releaseFlush = new CountDownLatch(1);
         AtomicInteger flushCount = new AtomicInteger();
 
-        service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+        service = new PollUpdateBatchService(pollService, mock(PollMessageService.class), client) {
             @Override
             protected Mono<Void> flushPoll(String pollId) {
                 return Mono.fromRunnable(() -> {
@@ -246,7 +247,7 @@ class PollUpdateBatchServiceTest {
 
         CountDownLatch flushSubscribed = new CountDownLatch(1);
 
-        service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+        service = new PollUpdateBatchService(pollService, mock(PollMessageService.class), client) {
             @Override
             protected Mono<Void> flushPoll(String pollId) {
                 return Mono.<Void>never().doOnSubscribe(_ -> flushSubscribed.countDown());
@@ -276,7 +277,7 @@ class PollUpdateBatchServiceTest {
         String previous = System.getProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
         System.clearProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS");
         try {
-            service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+            service = new PollUpdateBatchService(pollService, mock(PollMessageService.class), client) {
                 @Override
                 protected Mono<Void> flushPoll(String pollId) {
                     flushCount.incrementAndGet();
@@ -303,7 +304,7 @@ class PollUpdateBatchServiceTest {
 
         service = withBatchDelay(0L, () -> {
             System.setProperty("WHEN_POLL_UPDATE_BATCH_DELAY_MS", "not-a-number");
-            return new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+            return new PollUpdateBatchService(pollService, mock(PollMessageService.class), client) {
                 @Override
                 protected Mono<Void> flushPoll(String pollId) {
                     flushCount.incrementAndGet();
@@ -323,7 +324,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-1", "channel-1", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
         service = newBatchUpdateService(pollService, attachmentService, client, 25L);
@@ -338,7 +339,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-1", "channel-1", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
         service = newBatchUpdateService(pollService, attachmentService, client, 0L);
@@ -353,7 +354,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-1", "channel-1", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
         service = newBatchUpdateService(pollService, attachmentService, client, 350L);
@@ -373,7 +374,7 @@ class PollUpdateBatchServiceTest {
         Message message = mock(Message.class);
         Guild guild = mock(Guild.class);
 
-        Poll poll = new Poll("poll-1", "1001", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-1", "1001", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         poll.setMessageId("2002");
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
@@ -385,7 +386,6 @@ class PollUpdateBatchServiceTest {
         AtomicInteger messageEditCount = new AtomicInteger(0);
         service = withBatchDelay(120L, () -> new CountingPollUpdateBatchService(
                 pollService,
-                attachmentService,
                 client,
                 messageEditCount
         ));
@@ -407,8 +407,8 @@ class PollUpdateBatchServiceTest {
         Path db = tempDir.resolve("poll-update-batch-grid-race.db");
         String previousDbPath = System.getProperty("WHEN_DB_PATH");
         System.setProperty("WHEN_DB_PATH", db.toString());
-        try (PollStore pollStore = new PollStore(new ObjectMapper())) {
-            Poll poll = pollStore.createPoll("1001", "creator-1", List.of("2026-04-19", "2026-04-20"), null);
+        try (PollStore pollStore = new PollStore(new ObjectMapper(), Clock.systemUTC())) {
+            Poll poll = pollStore.createPoll("1001", "creator-1", dates("2026-04-19", "2026-04-20"), null);
             pollStore.setMessageAndChannel(poll.getId(), "1001", "2002");
             pollStore.setViewMode(poll.getId(), Poll.ViewMode.GRID);
 
@@ -417,9 +417,9 @@ class PollUpdateBatchServiceTest {
 
             PollService pollService = new PollService(
                     pollStore,
-                    new SessionStore(),
                     new ConfigService(pollStore),
-                    readyNotificationService
+                    readyNotificationService,
+                    Clock.systemUTC()
             );
             PollAttachmentService attachmentService = new PollAttachmentService();
 
@@ -467,7 +467,7 @@ class PollUpdateBatchServiceTest {
                     1L
             ));
 
-            assertThat(pollService.toggleDateVote(poll.getId(), "2026-04-19", "1")).isTrue();
+            assertThat(pollService.toggleDateVote(poll.getId(), date("2026-04-19"), "1")).isTrue();
             service.scheduleRefresh(poll.getId());
             assertThat(firstEditStarted.await(2, TimeUnit.SECONDS)).isTrue();
             assertThat(firstEditEnteredThen.await(2, TimeUnit.SECONDS)).isTrue();
@@ -511,7 +511,7 @@ class PollUpdateBatchServiceTest {
         AtomicInteger peakInFlight = new AtomicInteger();
         AtomicInteger flushCount = new AtomicInteger();
 
-        service = new PollUpdateBatchService(pollService, attachmentService, mock(ReminderService.class), client) {
+        service = new PollUpdateBatchService(pollService, mock(PollMessageService.class), client) {
             @Override
             protected Mono< Void> flushPoll(String pollId) {
                 return Mono.fromRunnable(() -> {
@@ -570,7 +570,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-refresh-missing", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-refresh-missing", "1001", "creator", dates("2026-04-19"), null, System.currentTimeMillis());
         poll.setMessageId("2002");
         when(pollService.findPoll("poll-refresh-missing"))
                 .thenReturn(Optional.of(poll))
@@ -589,7 +589,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-blank-message", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-blank-message", "1001", "creator", dates("2026-04-19"), null, System.currentTimeMillis());
         poll.setMessageId("   ");
         when(pollService.findPoll("poll-blank-message")).thenReturn(Optional.of(poll), Optional.of(poll));
 
@@ -606,7 +606,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-refresh-error", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-refresh-error", "1001", "creator", dates("2026-04-19"), null, System.currentTimeMillis());
         poll.setMessageId("2002");
         when(pollService.findPoll("poll-refresh-error")).thenReturn(Optional.of(poll), Optional.of(poll));
         when(client.getChannelById(Snowflake.of("1001"))).thenReturn(Mono.error(new RuntimeException("network timeout")));
@@ -624,7 +624,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-activity-error", "1001", "creator", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-activity-error", "1001", "creator", dates("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-activity-error")).thenReturn(Optional.of(poll), Optional.of(poll));
         org.mockito.Mockito.doThrow(new RuntimeException("activity write failed"))
                 .when(pollService)
@@ -668,7 +668,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-cleanup", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-cleanup", "channel-1", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-cleanup")).thenReturn(Optional.of(poll));
 
         service = newBatchUpdateService(pollService, attachmentService, client, 10L);
@@ -693,7 +693,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-1", "1001", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-1", "1001", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         // No message ID = will skip the remote refresh
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
@@ -726,7 +726,7 @@ class PollUpdateBatchServiceTest {
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
 
-        Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, System.currentTimeMillis());
+        Poll poll = new Poll("poll-1", "channel-1", "creator-1", dates("2026-04-19"), null, System.currentTimeMillis());
         when(pollService.findPoll("poll-1")).thenReturn(Optional.of(poll));
 
         service = newBatchUpdateService(pollService, attachmentService, client, 50L);
@@ -757,16 +757,244 @@ class PollUpdateBatchServiceTest {
     }
 
 
+    /** A flush whose first run is held open by the test until released; later runs finish at once. */
+    private static final class GatedService extends PollUpdateBatchService {
+        final AtomicInteger started = new AtomicInteger();
+        final AtomicInteger inFlight = new AtomicInteger();
+        final AtomicInteger peak = new AtomicInteger();
+        final CountDownLatch firstStarted = new CountDownLatch(1);
+        private final Sinks.Empty<Void> gate = Sinks.empty();
+
+        GatedService() {
+            super(mock(PollService.class), mock(PollMessageService.class), mock(GatewayDiscordClient.class));
+        }
+
+        void release() {
+            gate.tryEmitEmpty();
+        }
+
+        @Override
+        protected Mono<Void> flushPoll(String pollId) {
+            return Mono.defer(() -> {
+                int run = started.incrementAndGet();
+                peak.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+                if (run == 1) {
+                    firstStarted.countDown();
+                }
+                return (run == 1 ? gate.asMono() : Mono.<Void>empty()).doOnTerminate(inFlight::decrementAndGet);
+            });
+        }
+    }
+
+    /** Runs the first refresh on a worker thread and returns once it is blocked inside flushPoll. */
+    private static Future<?> startBlockedFirstRefresh(GatedService gated, ExecutorService executor, String pollId) throws InterruptedException {
+        Future<?> first = executor.submit(() -> gated.flushNow(pollId).block(Duration.ofSeconds(5)));
+        assertThat(gated.firstStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        return first;
+    }
+
+    /** Regression: a waiter that cancels must not fail the other waiters or abort the refresh. */
+    @Test
+    void flushNow_whenOneWaiterCancels_otherWaitersOnTheSameRefreshStillComplete() throws Exception {
+        GatedService gated = new GatedService();
+        service = gated;
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> first = startBlockedFirstRefresh(gated, executor, "poll-cancel-waiter");
+
+            // Both join the single follow-up round that is queued behind the running one.
+            AtomicInteger completed = new AtomicInteger();
+            AtomicInteger failed = new AtomicInteger();
+            reactor.core.Disposable cancelled = service.flushNow("poll-cancel-waiter").subscribe();
+            CountDownLatch survivorDone = new CountDownLatch(1);
+            service.flushNow("poll-cancel-waiter").subscribe(
+                    _ -> { }, _ -> failed.incrementAndGet(), () -> {
+                        completed.incrementAndGet();
+                        survivorDone.countDown();
+                    });
+            cancelled.dispose();
+
+            gated.release();
+            first.get(5, TimeUnit.SECONDS);
+
+            assertThat(survivorDone.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(completed.get()).isEqualTo(1);
+            assertThat(failed.get()).isZero();
+            assertThat(gated.started.get()).isEqualTo(2);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /** The same guarantee for waiters of the round that is already running. */
+    @Test
+    void flushNow_whenOneWaiterOfTheRunningRefreshCancels_theRefreshStillCompletesTheOther() {
+        GatedService gated = new GatedService();
+        service = gated;
+
+        Mono<Void> running = service.flushNow("poll-cancel-running");
+        assertThat(gated.started.get()).isEqualTo(1);
+        AtomicInteger completed = new AtomicInteger();
+        AtomicInteger failed = new AtomicInteger();
+        reactor.core.Disposable cancelled = running.subscribe();
+        running.subscribe(_ -> { }, _ -> failed.incrementAndGet(), completed::incrementAndGet);
+        cancelled.dispose();
+
+        gated.release();
+
+        assertThat(completed.get()).isEqualTo(1);
+        assertThat(failed.get()).isZero();
+        assertThat(gated.started.get()).isEqualTo(1);
+    }
+
+    /** Any number of requests during a running refresh collapse into exactly one more refresh. */
+    @Test
+    void flushNow_whenManyRequestsArriveDuringARunningRefresh_runsExactlyOneMoreAfterIt() throws Exception {
+        GatedService gated = new GatedService();
+        service = gated;
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> first = startBlockedFirstRefresh(gated, executor, "poll-collapse");
+
+            AtomicInteger completed = new AtomicInteger();
+            for (int i = 0; i < 10; i++) {
+                service.flushNow("poll-collapse").subscribe(_ -> { }, _ -> { }, completed::incrementAndGet);
+            }
+            assertThat(gated.started.get()).isEqualTo(1);
+            assertThat(completed.get()).isZero();
+
+            gated.release();
+            first.get(5, TimeUnit.SECONDS);
+
+            assertThat(completed.get()).isEqualTo(10);
+            assertThat(gated.started.get()).isEqualTo(2);
+            assertThat(gated.peak.get()).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /** A waiter must only be released by a refresh that started after it asked, never by the running one. */
+    @Test
+    void flushNow_whenCalledDuringARunningRefresh_doesNotCompleteUntilALaterRefreshHasRun() throws Exception {
+        GatedService gated = new GatedService();
+        service = gated;
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> first = startBlockedFirstRefresh(gated, executor, "poll-later-round");
+            AtomicInteger startedWhenLateWaiterCompleted = new AtomicInteger(-1);
+            service.flushNow("poll-later-round").subscribe(_ -> { }, _ -> { },
+                    () -> startedWhenLateWaiterCompleted.set(gated.started.get()));
+
+            gated.release();
+            first.get(5, TimeUnit.SECONDS);
+
+            assertThat(startedWhenLateWaiterCompleted.get()).isEqualTo(2);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void flushNow_whenAnotherPollIsBlocked_otherPollsStillRefresh() throws Exception {
+        GatedService gated = new GatedService();
+        service = gated;
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> blocked = startBlockedFirstRefresh(gated, executor, "poll-blocked");
+
+            service.flushNow("poll-free").block(Duration.ofSeconds(5));
+
+            assertThat(gated.started.get()).isEqualTo(2);
+            gated.release();
+            blocked.get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void flushNow_whenTheFlushThrowsSynchronously_failsTheCallerAndLaterRequestsStillRun() {
+        AtomicInteger attempts = new AtomicInteger();
+        service = new PollUpdateBatchService(mock(PollService.class), mock(PollMessageService.class), mock(GatewayDiscordClient.class)) {
+            @Override
+            protected Mono<Void> flushPoll(String pollId) {
+                if (attempts.incrementAndGet() == 1) {
+                    throw new IllegalStateException("flush threw");
+                }
+                return Mono.empty();
+            }
+        };
+
+        assertThatThrownBy(() -> service.flushNow("poll-throws").block(Duration.ofSeconds(5)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("flush threw");
+        service.flushNow("poll-throws").block(Duration.ofSeconds(5));
+
+        assertThat(attempts.get()).isEqualTo(2);
+    }
+
+    /** Waiters queued behind a running refresh are released by shutdown too, and nothing runs afterwards. */
+    @Test
+    void stop_whileARequestIsQueuedBehindARunningFlush_releasesItWithoutRunningAnotherFlush() throws Exception {
+        GatedService gated = new GatedService();
+        service = gated;
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> first = startBlockedFirstRefresh(gated, executor, "poll-stop-queued");
+            CountDownLatch queuedReleased = new CountDownLatch(1);
+            service.flushNow("poll-stop-queued").subscribe(_ -> { }, _ -> { }, queuedReleased::countDown);
+
+            service.stop();
+
+            assertThat(queuedReleased.await(5, TimeUnit.SECONDS)).isTrue();
+            gated.release();
+            first.get(5, TimeUnit.SECONDS);
+            assertThat(gated.started.get()).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /** A refresh that was abandoned by shutdown must not disturb the refresh of a poll's new life. */
+    @Test
+    void stop_thenANewRequest_isNotDisturbedWhenTheAbandonedRefreshFinishesLater() {
+        List<Sinks.Empty<Void>> gates = new ArrayList<>();
+        service = new PollUpdateBatchService(mock(PollService.class), mock(PollMessageService.class), mock(GatewayDiscordClient.class)) {
+            @Override
+            protected Mono<Void> flushPoll(String pollId) {
+                Sinks.Empty<Void> gate = Sinks.empty();
+                gates.add(gate);
+                return gate.asMono();
+            }
+        };
+        service.flushNow("poll-new-life").subscribe();
+        service.stop();
+        AtomicInteger completed = new AtomicInteger();
+        service.flushNow("poll-new-life").subscribe(null, _ -> { }, completed::incrementAndGet);
+        assertThat(gates).hasSize(2);
+
+        gates.get(0).tryEmitEmpty();
+        assertThat(completed.get()).isZero();
+
+        // A request now must queue behind the still-running new refresh rather than start a second one.
+        service.flushNow("poll-new-life").subscribe();
+        assertThat(gates).hasSize(2);
+
+        gates.get(1).tryEmitEmpty();
+        assertThat(completed.get()).isEqualTo(1);
+        assertThat(gates).hasSize(3);
+    }
+
     private static final class CountingPollUpdateBatchService extends PollUpdateBatchService {
         private final AtomicInteger messageEditCount;
 
         private CountingPollUpdateBatchService(
                 PollService pollService,
-                PollAttachmentService pollAttachmentService,
                 GatewayDiscordClient client,
                 AtomicInteger messageEditCount
         ) {
-            super(pollService, pollAttachmentService, mock(ReminderService.class), client);
+            super(pollService, mock(PollMessageService.class), client);
             this.messageEditCount = messageEditCount;
         }
 

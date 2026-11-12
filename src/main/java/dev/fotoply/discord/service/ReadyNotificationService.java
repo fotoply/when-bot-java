@@ -1,6 +1,5 @@
 package dev.fotoply.discord.service;
 
-import dev.fotoply.discord.ChannelConfigKeys;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
 import discord4j.common.util.Snowflake;
@@ -12,8 +11,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Mono;
 
+import java.time.Clock;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.*;
 
 @Service
@@ -23,14 +22,19 @@ public class ReadyNotificationService {
 
     private final PollStore pollStore;
     private final ReminderService reminderService;
+    private final ConfigService configService;
     private final GatewayDiscordClient client;
+    private final Clock clock;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
     private final Map<String, ScheduledFuture<?>> pending = new ConcurrentHashMap<>();
 
-    public ReadyNotificationService(PollStore pollStore, ReminderService reminderService, GatewayDiscordClient client) {
+    public ReadyNotificationService(PollStore pollStore, ReminderService reminderService, ConfigService configService,
+                                    GatewayDiscordClient client, Clock clock) {
         this.pollStore = pollStore;
         this.reminderService = reminderService;
+        this.configService = configService;
         this.client = client;
+        this.clock = clock;
     }
 
     public void cancelPending(String pollId) {
@@ -62,31 +66,24 @@ public class ReadyNotificationService {
                         return Mono.empty();
                     }
 
-                    return readyConfig(poll).flatMap(config -> {
-                        if (!config.enabled()) {
-                            cancelPending(pollId);
-                            return Mono.empty();
-                        }
-
-                        if (alreadyNotified(poll)) {
-                            // Also drops a notification armed for an intermediate change that has
-                            // since been undone.
-                            cancelPending(pollId);
-                            return Mono.empty();
-                        }
-
-                        cancelPending(pollId);
-                        ScheduledFuture<?> future = scheduler.schedule(
-                                () -> sendReadyIfStillValid(pollId)
-                                        .doOnError(error -> LOGGER.warn("Ready notification task failed for {}", pollId, error))
-                                        .onErrorComplete()
-                                        .subscribe(),
-                                config.delayMs(),
-                                TimeUnit.MILLISECONDS
-                        );
-                        pending.put(pollId, future);
+                    ChannelSettings.Ready config = configService.settings(poll.getChannelId()).ready();
+                    // Either way anything armed earlier is void: for a disabled channel, for an
+                    // intermediate change that has since been undone, or to restart the quiet period.
+                    cancelPending(pollId);
+                    if (!config.enabled() || alreadyNotified(poll)) {
                         return Mono.empty();
-                    });
+                    }
+
+                    ScheduledFuture<?> future = scheduler.schedule(
+                            () -> sendReadyIfStillValid(pollId)
+                                    .doOnError(error -> LOGGER.warn("Ready notification task failed for {}", pollId, error))
+                                    .onErrorComplete()
+                                    .subscribe(),
+                            config.delayMs(),
+                            TimeUnit.MILLISECONDS
+                    );
+                    pending.put(pollId, future);
+                    return Mono.empty();
                 });
     }
 
@@ -109,7 +106,7 @@ public class ReadyNotificationService {
                             .flatMap(channel -> channel.createMessage("All set <@" + poll.getCreatorId() + "> everyone has responded.").then())
                             .then(Mono.fromRunnable(() -> {
                                 try {
-                                    pollStore.markReadyNotified(pollId, System.currentTimeMillis(), poll.datesEveryoneCanAttend());
+                                    pollStore.markReadyNotified(pollId, clock.millis(), poll.datesEveryoneCanAttend());
                                 } catch (Exception e) {
                                     LOGGER.warn("Failed updating ready_notified_at for {}", pollId, e);
                                 }
@@ -137,41 +134,4 @@ public class ReadyNotificationService {
         scheduler.shutdownNow();
         pending.clear();
     }
-
-    Mono<ReadyConfig> readyConfig(Poll poll) {
-        return guildIdForChannel(poll.getChannelId())
-                .map(guildId -> {
-                    boolean enabled = pollStore.getChannelConfig(guildId, poll.getChannelId(), ChannelConfigKeys.READY_ENABLED)
-                            .map(Boolean::parseBoolean)
-                            .orElse(true);
-
-                    long delayMs = pollStore.getChannelConfig(guildId, poll.getChannelId(), ChannelConfigKeys.READY_DELAY_MS)
-                            .flatMap(raw -> {
-                                try {
-                                    return Optional.of(Math.max(1_000L, Long.parseLong(raw)));
-                                } catch (NumberFormatException _) {
-                                    LOGGER.warn("Invalid ready delayMs '{}' for channel {}, falling back to default", raw, poll.getChannelId());
-                                    return Optional.empty();
-                                }
-                            })
-                            .orElse(300_000L);
-
-                    return new ReadyConfig(enabled, delayMs);
-                });
-    }
-
-    Mono<String> guildIdForChannel(String channelId) {
-        return client.getChannelById(Snowflake.of(channelId))
-                .ofType(GuildMessageChannel.class)
-                .flatMap(channel -> channel.getGuild().map(guild -> guild.getId().asString()))
-                .onErrorResume(resolveError -> {
-                    LOGGER.warn("Failed to resolve guild id for ready channel {}", channelId, resolveError);
-                    return Mono.empty();
-                })
-                .defaultIfEmpty("");
-    }
-
-    record ReadyConfig(boolean enabled, long delayMs) {
-    }
 }
-

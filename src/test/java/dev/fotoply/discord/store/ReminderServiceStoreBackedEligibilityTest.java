@@ -1,5 +1,6 @@
 package dev.fotoply.discord.store;
 
+import dev.fotoply.discord.service.ConfigService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.fotoply.discord.service.ReminderService;
 import discord4j.common.util.Snowflake;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.time.Clock;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
@@ -22,6 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static dev.fotoply.discord.TestDates.dates;
+import static dev.fotoply.discord.TestDates.date;
 
 class ReminderServiceStoreBackedEligibilityTest {
 
@@ -34,8 +38,8 @@ class ReminderServiceStoreBackedEligibilityTest {
         ObjectMapper mapper = new ObjectMapper();
 
         try (PollStore store = new PollStore(mapper, db)) {
-            Poll poll = store.createPoll("1001", "creator", List.of("2026-04-19"), null);
-            store.toggleVote(poll.getId(), "2026-04-19", "9001");
+            Poll poll = store.createPoll("1001", "creator", dates("2026-04-19"), null);
+            store.toggleVote(poll.getId(), date("2026-04-19"), "9001");
             Poll reloaded = store.findById(poll.getId()).orElseThrow();
 
             GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
@@ -51,7 +55,7 @@ class ReminderServiceStoreBackedEligibilityTest {
             when(channel.getEffectivePermissions(Snowflake.of("9002")))
                     .thenReturn(Mono.error(new IllegalStateException("permission lookup failed")));
 
-            ReminderService service = new ReminderService(client, store);
+            ReminderService service = new ReminderService(client, store, new ConfigService(store), Clock.systemUTC());
             ReminderService.PollResponseStatus status = service.responseStatusForPoll(reloaded).block();
 
             assertThat(status).isNotNull();
@@ -66,8 +70,8 @@ class ReminderServiceStoreBackedEligibilityTest {
         ObjectMapper mapper = new ObjectMapper();
 
         try (PollStore store = new PollStore(mapper, db)) {
-            Poll poll = store.createPoll("1001", "creator", List.of("2026-04-19"), null);
-            store.toggleVote(poll.getId(), "2026-04-19", "9001");
+            Poll poll = store.createPoll("1001", "creator", dates("2026-04-19"), null);
+            store.toggleVote(poll.getId(), date("2026-04-19"), "9001");
             Poll reloaded = store.findById(poll.getId()).orElseThrow();
 
             GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
@@ -83,7 +87,7 @@ class ReminderServiceStoreBackedEligibilityTest {
             when(channel.getEffectivePermissions(Snowflake.of("9002")))
                     .thenReturn(Mono.just(PermissionSet.none()));
 
-            ReminderService service = new ReminderService(client, store);
+            ReminderService service = new ReminderService(client, store, new ConfigService(store), Clock.systemUTC());
             ReminderService.PollResponseStatus status = service.responseStatusForPoll(reloaded).block();
 
             assertThat(status).isNotNull();

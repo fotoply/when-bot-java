@@ -1,62 +1,68 @@
 package dev.fotoply.discord.listeners.slash;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import dev.fotoply.discord.listeners.WhenSetup;
+import dev.fotoply.discord.service.PollService;
 import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
+import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.SelectMenu;
-import dev.fotoply.discord.service.PollService;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import static dev.fotoply.discord.TestDates.dates;
 
 class WhenCommandHandlerTest {
 
-    @Test
-    void handle_whenRoleProvided_buildsTwoSelectRowsAndStoresRole() {
-        PollService pollService = mock(PollService.class);
-        WhenCommandHandler handler = new WhenCommandHandler(pollService);
-        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        List<String> upcomingDates = List.of("2026-04-18", "2026-04-19");
-        List<SelectMenu.Option> firstPage = List.of(SelectMenu.Option.of("2026-04-18", "2026-04-18"));
-
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-when");
-        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
-        when(event.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of("777")));
-        when(pollService.listUpcomingUtcDates(90)).thenReturn(upcomingDates);
-        when(pollService.buildFirstDateOptionsPage(upcomingDates, 0, null)).thenReturn(firstPage);
-
-        handler.handle(event).block();
-
-        verify(pollService).startWhenSession("u-when", "555", "777", false);
-        verify(pollService).listUpcomingUtcDates(90);
-        verify(pollService).buildFirstDateOptionsPage(upcomingDates, 0, null);
-        verify(event.reply()).withEphemeral(true);
-        verify(event.reply().withEphemeral(true)).withContent("Select a date range");
+    @SuppressWarnings("unchecked")
+    private static List<SelectMenu> repliedMenus(ChatInputInteractionEvent event) {
+        ArgumentCaptor<List<ActionRow>> captor = ArgumentCaptor.forClass(List.class);
+        verify(event.reply().withEphemeral(true).withContent("Select a date range")).withComponents(captor.capture());
+        return captor.getValue().stream().map(row -> (SelectMenu) row.getChildren().getFirst()).toList();
     }
 
     @Test
-    void handle_whenRoleMissing_storesNullRoleAndStillReplies() {
+    void handle_whenRoleProvided_buildsTwoMenusThatCarryTheRole() {
         PollService pollService = mock(PollService.class);
         WhenCommandHandler handler = new WhenCommandHandler(pollService);
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
-        List<String> upcomingDates = List.of("2026-04-18");
-        List<SelectMenu.Option> firstPage = List.of(SelectMenu.Option.of("2026-04-18", "2026-04-18"));
 
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-when-no-role");
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
-        when(event.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
-        when(pollService.listUpcomingUtcDates(90)).thenReturn(upcomingDates);
-        when(pollService.buildFirstDateOptionsPage(upcomingDates, 0, null)).thenReturn(firstPage);
+        when(event.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of("777")));
+        when(pollService.listUpcomingUtcDates(90)).thenReturn(dates("2026-04-18", "2026-04-19"));
 
         handler.handle(event).block();
 
-        verify(pollService).startWhenSession("u-when-no-role", "555", null, false);
         verify(event.reply()).withEphemeral(true);
-        verify(event.reply().withEphemeral(true)).withContent("Select a date range");
+        List<SelectMenu> menus = repliedMenus(event);
+        assertThat(menus).hasSize(2);
+        assertThat(WhenSetup.parseFirst(menus.get(0).getCustomId())).contains(new WhenSetup("777", false, 0, null));
+        assertThat(menus.get(0).getOptions()).extracting(SelectMenu.Option::getValue).containsExactly("2026-04-18", "2026-04-19");
+        assertThat(menus.get(1).isDisabled()).isTrue();
+        assertThat(menus.get(1).getCustomId()).isEqualTo(new WhenSetup("777", false, 0, null).lastCustomId());
+    }
+
+    @Test
+    void handle_whenRoleMissing_buildsMenusWithoutARoleAndStillReplies() {
+        PollService pollService = mock(PollService.class);
+        WhenCommandHandler handler = new WhenCommandHandler(pollService);
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+
+        when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
+        when(event.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
+        when(pollService.listUpcomingUtcDates(90)).thenReturn(dates("2026-04-18"));
+
+        handler.handle(event).block();
+
+        verify(event.reply()).withEphemeral(true);
+        assertThat(WhenSetup.parseFirst(repliedMenus(event).get(0).getCustomId())).contains(new WhenSetup(null, false, 0, null));
     }
 
     @Test
@@ -65,21 +71,20 @@ class WhenCommandHandlerTest {
         WhenCommandHandler handler = new WhenCommandHandler(pollService);
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
         // Thursday 2026-11-12 through Monday 2026-11-16.
-        List<String> upcomingDates = List.of("2026-11-12", "2026-11-13", "2026-11-14", "2026-11-15", "2026-11-16");
-        List<String> weekendDates = List.of("2026-11-13", "2026-11-14", "2026-11-15");
+        List<LocalDate> upcomingDates = dates("2026-11-12", "2026-11-13", "2026-11-14", "2026-11-15", "2026-11-16");
 
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-weekend");
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
-        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("42")));
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
         when(event.getOptionAsBoolean("weekends_only")).thenReturn(Optional.of(true));
-        when(pollService.resolveWeekendsOnly("42", "555", true)).thenReturn(true);
+        when(pollService.resolveWeekendsOnly("555", true)).thenReturn(true);
         when(pollService.listUpcomingUtcDates(90)).thenReturn(upcomingDates);
 
         handler.handle(event).block();
 
-        verify(pollService).startWhenSession("u-weekend", "555", null, true);
-        verify(pollService).buildFirstDateOptionsPage(weekendDates, 0, null);
+        List<SelectMenu> menus = repliedMenus(event);
+        assertThat(WhenSetup.parseFirst(menus.get(0).getCustomId())).contains(new WhenSetup(null, true, 0, null));
+        assertThat(menus.get(0).getOptions()).extracting(SelectMenu.Option::getValue)
+                .containsExactly("2026-11-13", "2026-11-14", "2026-11-15");
     }
 
     @Test
@@ -88,16 +93,15 @@ class WhenCommandHandlerTest {
         WhenCommandHandler handler = new WhenCommandHandler(pollService);
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
 
-        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-default");
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
-        when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
         when(event.getOptionAsBoolean("weekends_only")).thenReturn(Optional.empty());
+        when(pollService.resolveWeekendsOnly("555", null)).thenReturn(true);
         when(pollService.listUpcomingUtcDates(90)).thenReturn(List.of());
 
         handler.handle(event).block();
 
-        verify(pollService).resolveWeekendsOnly(null, "555", null);
-        verify(pollService).startWhenSession("u-default", "555", null, false);
+        verify(pollService).resolveWeekendsOnly("555", null);
+        assertThat(WhenSetup.parseFirst(repliedMenus(event).get(0).getCustomId())).contains(new WhenSetup(null, true, 0, null));
     }
 }

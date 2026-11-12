@@ -27,6 +27,8 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.Mockito.*;
+import static dev.fotoply.discord.TestDates.date;
+import static dev.fotoply.discord.TestDates.dates;
 
 @Timeout(5)
 class PollInteractionHandlerTest {
@@ -44,7 +46,7 @@ class PollInteractionHandlerTest {
 
     @Test
     void buttonToggle_whenThreeRapidVoteTogglesForSamePoll_schedulesRefreshForEachToggle() throws Exception {
-        when(pollService.toggleDateVote("poll-rapid", "2026-04-19", "user-1")).thenReturn(true);
+        when(pollService.toggleDateVote("poll-rapid", date("2026-04-19"), "user-1")).thenReturn(true);
 
         for (int i = 0; i < 3; i++) {
             ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
@@ -53,7 +55,7 @@ class PollInteractionHandlerTest {
             handler.handleButton(event).block();
         }
 
-        verify(pollService, times(3)).toggleDateVote("poll-rapid", "2026-04-19", "user-1");
+        verify(pollService, times(3)).toggleDateVote("poll-rapid", date("2026-04-19"), "user-1");
         verify(pollUpdateBatchService, times(3)).scheduleRefresh("poll-rapid");
     }
 
@@ -62,7 +64,7 @@ class PollInteractionHandlerTest {
     void buttonViewToggle_viewAction_whenOpenPoll_flushesImmediately() throws Exception {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class);
         InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
-        Poll poll = new Poll("poll-1", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-1", "channel-1", "creator-1", dates("2026-04-19"), null, 0L);
 
         doAnswer(invocation -> {
             CoreSubscriber<? super Void> subscriber = invocation.getArgument(0);
@@ -92,7 +94,7 @@ class PollInteractionHandlerTest {
         Member member = mock(Member.class);
         Message target = mock(Message.class);
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
-        Poll poll = new Poll("poll-open", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-open", "channel-1", "creator-1", dates("2026-04-19"), null, 0L);
 
         doAnswer(invocation -> {
             CoreSubscriber<? super Void> subscriber = invocation.getArgument(0);
@@ -128,7 +130,7 @@ class PollInteractionHandlerTest {
         Member member = mock(Member.class);
         Message target = mock(Message.class);
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
-        Poll poll = new Poll("poll-closed", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-closed", "channel-1", "creator-1", dates("2026-04-19"), null, 0L);
         poll.setClosed(true);
 
         doAnswer(invocation -> {
@@ -159,6 +161,40 @@ class PollInteractionHandlerTest {
     }
 
     @Test
+    void buttonToggle_whenNoneButtonPressed_togglesTheNoneAnswerNotADate() throws Exception {
+        when(pollService.toggleNoneVote("poll-none", "user-1")).thenReturn(true);
+        ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn("when:toggle:poll-none:__none__");
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("user-1");
+
+        handler.handleButton(event).block();
+
+        verify(pollService).toggleNoneVote("poll-none", "user-1");
+        verify(pollService, never()).toggleDateVote(anyString(), any(), anyString());
+        verify(pollUpdateBatchService).scheduleRefresh("poll-none");
+    }
+
+    @Test
+    void buttonToggle_whenDateCannotBeRead_repliesRejectedWithoutTouchingTheVotes() throws Exception {
+        for (String unreadable : new String[]{"not-a-date", "2026-02-30", "2026-4-19", "20260419", "", "__NONE__"}) {
+            ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
+            InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
+            when(event.getCustomId()).thenReturn("when:toggle:poll-bad:" + unreadable);
+            when(event.getInteraction().getUser().getId().asString()).thenReturn("user-1");
+            when(event.reply()).thenReturn(replyMono);
+            when(replyMono.withEphemeral(true)).thenReturn(replyMono);
+            when(replyMono.withContent(anyString())).thenReturn(replyMono);
+
+            handler.handleButton(event).block();
+
+            verify(replyMono).withContent("Vote rejected. Poll may be closed or date invalid.");
+        }
+        verify(pollService, never()).toggleDateVote(anyString(), any(), anyString());
+        verify(pollService, never()).toggleNoneVote(anyString(), anyString());
+        verify(pollUpdateBatchService, never()).scheduleRefresh("poll-bad");
+    }
+
+    @Test
     void buttonToggle_whenToggleThrows_repliesWithFailureMessage() throws Exception {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
@@ -168,7 +204,7 @@ class PollInteractionHandlerTest {
         when(event.reply()).thenReturn(replyMono);
         when(replyMono.withEphemeral(true)).thenReturn(replyMono);
         when(replyMono.withContent(anyString())).thenReturn(replyMono);
-        when(pollService.toggleDateVote("poll-err", "2026-04-19", "user-1")).thenThrow(new RuntimeException("db down"));
+        when(pollService.toggleDateVote("poll-err", date("2026-04-19"), "user-1")).thenThrow(new RuntimeException("db down"));
 
         handler.handleButton(event).block();
 
@@ -198,7 +234,7 @@ class PollInteractionHandlerTest {
     void buttonViewToggle_whenSetViewModeThrows_repliesWithFailureMessage() throws Exception {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
-        Poll poll = new Poll("poll-view-err", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-view-err", "channel-1", "creator-1", dates("2026-04-19"), null, 0L);
 
         when(event.getCustomId()).thenReturn(InteractionIds.VIEW_PREFIX + "poll-view-err");
         when(event.reply()).thenReturn(replyMono);
@@ -220,7 +256,7 @@ class PollInteractionHandlerTest {
         Member member = mock(Member.class);
         Message target = mock(Message.class);
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
-        Poll poll = new Poll("poll-reopen-err", "channel-1", "creator-1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-reopen-err", "channel-1", "creator-1", dates("2026-04-19"), null, 0L);
         poll.setClosed(true);
 
         doAnswer(invocation -> {
@@ -258,7 +294,7 @@ class PollInteractionHandlerTest {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
         InteractionApplicationCommandCallbackReplyMono replyMono = mock(InteractionApplicationCommandCallbackReplyMono.class);
         Member member = mock(Member.class);
-        Poll poll = new Poll("poll-close-err", "channel-1", "creator", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-close-err", "channel-1", "creator", dates("2026-04-19"), null, 0L);
 
         when(event.getCustomId()).thenReturn(InteractionIds.CLOSE_PREFIX + "poll-close-err");
         when(event.getInteraction().getUser().getId().asString()).thenReturn("creator");
@@ -322,7 +358,7 @@ class PollInteractionHandlerTest {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
         InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
         Member member = mock(Member.class);
-        Poll poll = new Poll("poll-close-ok", "channel-1", "creator", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-close-ok", "channel-1", "creator", dates("2026-04-19"), null, 0L);
 
         when(event.getCustomId()).thenReturn(InteractionIds.CLOSE_PREFIX + "poll-close-ok");
         when(event.getInteraction().getUser().getId().asString()).thenReturn("creator");
@@ -362,7 +398,7 @@ class PollInteractionHandlerTest {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
         InteractionApplicationCommandCallbackReplyMono replyMono = completingReply();
         Member member = mock(Member.class);
-        Poll poll = new Poll("poll-not-yours", "channel-1", "creator", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-not-yours", "channel-1", "creator", dates("2026-04-19"), null, 0L);
 
         when(event.getCustomId()).thenReturn(InteractionIds.CLOSE_PREFIX + "poll-not-yours");
         when(event.getInteraction().getUser().getId().asString()).thenReturn("someone-else");
@@ -382,7 +418,7 @@ class PollInteractionHandlerTest {
         ButtonInteractionEvent event = mock(ButtonInteractionEvent.class, RETURNS_DEEP_STUBS);
         InteractionApplicationCommandCallbackReplyMono replyMono = completingReply();
         Member member = mock(Member.class);
-        Poll poll = new Poll("poll-shut", "channel-1", "creator", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-shut", "channel-1", "creator", dates("2026-04-19"), null, 0L);
 
         when(event.getCustomId()).thenReturn(InteractionIds.CLOSE_PREFIX + "poll-shut");
         when(event.getInteraction().getUser().getId().asString()).thenReturn("creator");

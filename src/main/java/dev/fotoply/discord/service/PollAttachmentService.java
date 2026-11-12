@@ -1,4 +1,4 @@
-package dev.fotoply.discord.listeners;
+package dev.fotoply.discord.service;
 
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.util.GridImageRenderer;
@@ -73,7 +73,7 @@ public class PollAttachmentService {
     }
 
     public @NonNull Mono<Optional<MessageCreateFields.File>> buildGridImageFile(Poll poll, Optional<Snowflake> guildId, GatewayDiscordClient client) {
-        if (poll.getViewMode() != Poll.ViewMode.GRID && !poll.isClosed()) {
+        if (!PollRender.wantsGridImage(poll)) {
             return Mono.just(Optional.empty());
         }
 

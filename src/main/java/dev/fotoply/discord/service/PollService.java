@@ -1,100 +1,84 @@
 package dev.fotoply.discord.service;
 
-import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.PollStore;
-import dev.fotoply.discord.store.SessionStore;
 import dev.fotoply.discord.util.DateUtil;
-import discord4j.core.object.component.SelectMenu;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import reactor.core.publisher.Mono;
 
+import java.time.Clock;
+import java.time.LocalDate;
 import java.util.*;
 
 @Service
 public class PollService {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(PollService.class);
+
     private final PollStore pollStore;
-    private final SessionStore sessionStore;
     private final ConfigService configService;
     private final ReadyNotificationService readyNotificationService;
+    private final Clock clock;
 
     public PollService(
             PollStore pollStore,
-            SessionStore sessionStore,
             ConfigService configService,
-            ReadyNotificationService readyNotificationService
+            ReadyNotificationService readyNotificationService,
+            Clock clock
     ) {
         this.pollStore = pollStore;
-        this.sessionStore = sessionStore;
         this.configService = configService;
         this.readyNotificationService = readyNotificationService;
+        this.clock = clock;
     }
 
-    public SessionStore.Session startWhenSession(String userId, String channelId, @Nullable String roleId, boolean weekendsOnly) {
-        SessionStore.Session session = sessionStore.getOrCreate(userId, channelId);
-        Set<String> selectedRoleIds = new HashSet<>();
-        if (roleId != null && !roleId.isBlank()) {
-            selectedRoleIds.add(roleId);
-        }
-        session.setRoleIds(selectedRoleIds);
-        session.setWeekendsOnly(weekendsOnly);
-        // A fresh /when starts from nothing; a first date left over from an abandoned setup would
-        // otherwise pair with whatever last date gets picked next.
-        session.setFirstDate(null);
-        session.setFirstDateStartIndex(0);
-        return session;
+    public List<LocalDate> listUpcomingUtcDates(int days) {
+        return DateUtil.nextUtcDates(LocalDate.now(clock), days);
     }
 
-    public SessionStore.Session getOrCreateWhenSession(String userId, String channelId) {
-        return sessionStore.getOrCreate(userId, channelId);
+    public String formatDateLabel(LocalDate date) {
+        return DateUtil.label(date);
     }
 
-    public SessionStore.@Nullable Session findWhenSession(String userId, String channelId) {
-        return sessionStore.get(userId, channelId);
-    }
-
-    public void clearWhenSession(String userId, String channelId) {
-        sessionStore.clear(userId, channelId);
-    }
-
-    public List<String> listUpcomingUtcDates(int days) {
-        return DateUtil.nextUtcDates(days);
-    }
-
-    public boolean isIsoDate(String value) {
-        return DateUtil.isValidIsoDate(value);
-    }
-
-    public String formatDateLabel(String value) {
-        return DateUtil.label(value);
-    }
-
-    public List<String> buildDateRangeInclusive(String first, String last) {
+    public List<LocalDate> buildDateRangeInclusive(LocalDate first, LocalDate last) {
         return DateUtil.buildInclusiveRange(first, last);
     }
 
-    /**
-     * An explicit choice on the command wins; otherwise the channel default applies. Outside a guild
-     * there are no channel settings, so the setting is off.
-     */
-    public boolean resolveWeekendsOnly(@Nullable String guildId, String channelId, @Nullable Boolean requested) {
+    /** An explicit choice on the command wins; otherwise the channel default applies. */
+    public boolean resolveWeekendsOnly(String channelId, @Nullable Boolean requested) {
         if (requested != null) {
             return requested;
         }
-        return guildId != null && configService.isWeekendsOnlyDefault(guildId, channelId);
+        return configService.isWeekendsOnlyDefault(channelId);
     }
 
-    public Optional<String> findDefaultRoleForChannel(String guildId, String channelId) {
-        return configService.getDefaultRole(guildId, channelId);
+    public Optional<String> findDefaultRoleForChannel(String channelId) {
+        return configService.getDefaultRole(channelId);
     }
 
-    public Poll createPollForDateRange(String channelId, String creatorId, List<String> range, Set<String> roleIds) throws Exception {
-        return pollStore.createPoll(channelId, creatorId, range, roleIds);
+    /** @param guildId the guild the poll is created in, or null outside a guild */
+    public Poll createPollForDateRange(String channelId, @Nullable String guildId, String creatorId, List<LocalDate> range,
+                                       Set<String> roleIds) throws Exception {
+        return pollStore.createPoll(channelId, guildId, creatorId, range, roleIds);
     }
 
     public List<Poll> listOpenPolls() {
         return pollStore.openPolls();
+    }
+
+    /** Open polls of one guild. Polls are never shown across guilds, so no guild means no polls. */
+    public List<Poll> listOpenPollsInGuild(@Nullable String guildId) {
+        if (guildId == null) {
+            return List.of();
+        }
+        return pollStore.openPolls().stream().filter(poll -> guildId.equals(poll.getGuildId())).toList();
+    }
+
+    public void setPollGuild(String pollId, String guildId) throws Exception {
+        pollStore.setGuildId(pollId, guildId);
     }
 
     public Optional<Poll> findPoll(String pollId) {
@@ -113,8 +97,12 @@ public class PollService {
         pollStore.deletePoll(pollId);
     }
 
-    public boolean toggleDateVote(String pollId, String date, String userId) throws Exception {
+    public boolean toggleDateVote(String pollId, LocalDate date, String userId) throws Exception {
         return pollStore.toggleVote(pollId, date, userId);
+    }
+
+    public boolean toggleNoneVote(String pollId, String userId) throws Exception {
+        return pollStore.toggleNone(pollId, userId);
     }
 
     public boolean toggleAllVotes(String pollId, String userId) throws Exception {
@@ -134,42 +122,15 @@ public class PollService {
     }
 
     public void recordPollActivity(String pollId) {
-        readyNotificationService.onPollActivity(pollId).subscribe();
+        readyNotificationService.onPollActivity(pollId)
+                .onErrorResume(error -> {
+                    LOGGER.warn("Failed evaluating the ready notification for poll {}", pollId, error);
+                    return Mono.empty();
+                })
+                .subscribe();
     }
 
     public void cancelReadyNotification(String pollId) {
         readyNotificationService.cancelPending(pollId);
     }
-
-    public List<SelectMenu.Option> buildFirstDateOptionsPage(List<String> allDates, int startIndex, String selectedFirstDate) {
-        int pageSize = 23;
-        int start = Math.max(0, Math.min(startIndex, Math.max(0, allDates.size() - 1)));
-        int end = Math.min(start + pageSize, allDates.size());
-
-        List<SelectMenu.Option> options = new ArrayList<>();
-        if (start > 0) {
-            options.add(SelectMenu.Option.of("Previous page", InteractionIds.NAV_FIRST_PREV));
-        }
-        for (int i = start; i < end; i++) {
-            String date = allDates.get(i);
-            SelectMenu.Option option = SelectMenu.Option.of(DateUtil.label(date), date);
-            if (selectedFirstDate != null && selectedFirstDate.equals(date)) {
-                option = option.withDefault(true);
-            }
-            options.add(option);
-        }
-        if (end < allDates.size()) {
-            options.add(SelectMenu.Option.of("Next page", InteractionIds.NAV_FIRST_NEXT));
-        }
-        return options;
-    }
 }
-
-
-
-
-
-
-
-
-

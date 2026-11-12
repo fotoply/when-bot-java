@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.time.LocalDate;
 import java.util.*;
 
 public final class PollRender {
@@ -50,7 +51,7 @@ public final class PollRender {
         Set<String> allCurrentVoters = poll.voters();
         String header = buildHeader(roleMentionPrefix, poll);
         String votesLine = buildVotesLine(allCurrentVoters);
-        Set<String> noneUsers = poll.getSelections().getOrDefault(Poll.NONE, Set.of());
+        Set<String> noneUsers = poll.getNoneVoters();
         String notYetVotedSection = notYetVotedLine.isEmpty() ? null : notYetVotedLine + '\n';
 
         List<String> fullDateLines = buildDateLinesFull(poll, allCurrentVoters);
@@ -133,35 +134,35 @@ public final class PollRender {
 
     private static List<String> buildDateLinesFull(Poll poll, Set<String> allCurrentVoters) {
         List<String> lines = new ArrayList<>();
-        String previous = null;
-        for (String date : poll.getRealDates()) {
+        LocalDate previous = null;
+        for (LocalDate date : poll.getDates()) {
             addGapLineIfSkipped(lines, previous, date);
             previous = date;
-            Set<String> voters = poll.getSelections().getOrDefault(date, Set.of());
+            Set<String> voters = poll.votersFor(date);
             boolean all = !allCurrentVoters.isEmpty() && voters.containsAll(allCurrentVoters);
             String mentions = Objects.requireNonNullElse(mentions(voters), "(none)");
-            lines.add((all ? "⭐ " : "- ") + displayDate(date) + ": " + mentions + '\n');
+            lines.add((all ? "⭐ " : "- ") + DateUtil.dayMonthLabel(date) + ": " + mentions + '\n');
         }
         return lines;
     }
 
     private static List<String> buildDateLinesCompact(Poll poll, Set<String> allCurrentVoters) {
         List<String> lines = new ArrayList<>();
-        String previous = null;
-        for (String date : poll.getRealDates()) {
+        LocalDate previous = null;
+        for (LocalDate date : poll.getDates()) {
             addGapLineIfSkipped(lines, previous, date);
             previous = date;
-            Set<String> voters = poll.getSelections().getOrDefault(date, Set.of());
+            Set<String> voters = poll.votersFor(date);
             // Dropping the mentions must not drop the "everyone is available" marker: the compact
             // view is exactly the case where it is hardest to spot the winning date by eye.
             boolean all = !allCurrentVoters.isEmpty() && voters.containsAll(allCurrentVoters);
-            lines.add((all ? "⭐ " : "- ") + displayDate(date) + ": " + voters.size() + " votes\n");
+            lines.add((all ? "⭐ " : "- ") + DateUtil.dayMonthLabel(date) + ": " + voters.size() + " votes\n");
         }
         return lines;
     }
 
-    private static void addGapLineIfSkipped(List<String> lines, @Nullable String previous, String date) {
-        if (DateUtil.isGapBetween(previous, date)) {
+    private static void addGapLineIfSkipped(List<String> lines, @Nullable LocalDate previous, LocalDate date) {
+        if (previous != null && DateUtil.isGapBetween(previous, date)) {
             lines.add(GAP_LINE);
         }
     }
@@ -223,12 +224,17 @@ public final class PollRender {
                 .orElse("");
     }
 
+    /** The one rule for when a poll message carries the grid image: in grid view, and once closed. */
+    public static boolean wantsGridImage(Poll poll) {
+        return poll.getViewMode() == Poll.ViewMode.GRID || poll.isClosed();
+    }
+
     public static Optional<MessageCreateFields.File> buildGridImageFile(Poll poll) {
         return buildGridImageFile(poll, List.of());
     }
 
     public static Optional<MessageCreateFields.File> buildGridImageFile(Poll poll, List<GridImageRenderer.RowProfile> profiles) {
-        if (poll.getViewMode() != Poll.ViewMode.GRID && !poll.isClosed()) {
+        if (!wantsGridImage(poll)) {
             return Optional.empty();
         }
 
@@ -317,10 +323,10 @@ public final class PollRender {
         }
 
         List<Button> allButtons = new ArrayList<>();
-        for (String date : poll.getRealDates()) {
-            allButtons.add(Button.secondary(InteractionIds.TOGGLE_PREFIX + poll.getId() + ":" + date, displayDate(date)));
+        for (LocalDate date : poll.getDates()) {
+            allButtons.add(Button.secondary(InteractionIds.toggleDateId(poll.getId(), date), DateUtil.dayMonthLabel(date)));
         }
-        allButtons.add(Button.secondary(InteractionIds.TOGGLE_PREFIX + poll.getId() + ":" + Poll.NONE, "None of these dates"));
+        allButtons.add(Button.secondary(InteractionIds.toggleNoneId(poll.getId()), "None of these dates"));
 
         List<ActionRow> rows = new ArrayList<>();
         for (int i = 0; i < allButtons.size(); i += 5) {
@@ -345,12 +351,5 @@ public final class PollRender {
         }
 
         return new ArrayList<>(rows);
-    }
-
-    private static String displayDate(String date) {
-        if (DateUtil.isValidIsoDate(date)) {
-            return DateUtil.dayMonthLabel(date);
-        }
-        return date;
     }
 }

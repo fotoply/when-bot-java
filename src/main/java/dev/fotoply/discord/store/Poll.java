@@ -1,15 +1,16 @@
 package dev.fotoply.discord.store;
 
+import java.time.LocalDate;
 import java.util.*;
 
 public class Poll {
 
-    public static final String NONE = "__none__";
     private final String id;
     private final String creatorId;
     private final long createdAt;
-    private final List<String> dates;
-    private final Map<String, Set<String>> selections;
+    private final List<LocalDate> dates;
+    private final Map<LocalDate, Set<String>> votes = new LinkedHashMap<>();
+    private final Set<String> noneVoters = new LinkedHashSet<>();
     private String channelId;
     private String messageId;
     private boolean closed;
@@ -17,23 +18,20 @@ public class Poll {
     private String reminderMessageId;
     private Set<String> roleIds;
     private Long readyNotifiedAt;
-    private List<String> readyNotifiedDates;
+    private List<LocalDate> readyNotifiedDates;
+    private String guildId;
+    private Long lastRemindedAt;
 
-    public Poll(String id, String channelId, String creatorId, List<String> dates, Set<String> roleIds, long createdAt) {
+    public Poll(String id, String channelId, String creatorId, List<LocalDate> dates, Set<String> roleIds, long createdAt) {
         this.id = id;
         this.channelId = channelId;
         this.creatorId = creatorId;
         this.createdAt = createdAt;
         this.roleIds = roleIds == null || roleIds.isEmpty() ? null : new LinkedHashSet<>(roleIds);
 
-        this.dates = new ArrayList<>(dates);
-        if (!this.dates.contains(NONE)) {
-            this.dates.add(NONE);
-        }
-
-        this.selections = new LinkedHashMap<>();
-        for (String date : this.dates) {
-            selections.put(date, new LinkedHashSet<>());
+        this.dates = dates.stream().sorted().toList();
+        for (LocalDate date : this.dates) {
+            votes.put(date, new LinkedHashSet<>());
         }
     }
 
@@ -102,46 +100,85 @@ public class Poll {
     }
 
     /** The {@link #datesEveryoneCanAttend()} the creator was last told about, or null if never told. */
-    public List<String> getReadyNotifiedDates() {
+    public List<LocalDate> getReadyNotifiedDates() {
         return readyNotifiedDates;
     }
 
-    public void setReadyNotifiedDates(List<String> readyNotifiedDates) {
+    public void setReadyNotifiedDates(List<LocalDate> readyNotifiedDates) {
         this.readyNotifiedDates = readyNotifiedDates == null ? null : List.copyOf(readyNotifiedDates);
+    }
+
+    /** The guild the poll was created in; null for polls outside a guild and for polls not yet backfilled. */
+    public String getGuildId() {
+        return guildId;
+    }
+
+    public void setGuildId(String guildId) {
+        this.guildId = guildId;
+    }
+
+    /** When this poll's non-responders were last reminded, or null if they never were. */
+    public Long getLastRemindedAt() {
+        return lastRemindedAt;
+    }
+
+    public void setLastRemindedAt(Long lastRemindedAt) {
+        this.lastRemindedAt = lastRemindedAt;
+    }
+
+    /** True once every date the poll offers lies before {@code today}: there is nothing left to answer. */
+    public boolean isExpired(LocalDate today) {
+        return !dates.isEmpty() && dates.getLast().isBefore(today);
     }
 
     public long getCreatedAt() {
         return createdAt;
     }
 
-    public List<String> getDates() {
-        return Collections.unmodifiableList(dates);
+    /** The dates the poll offers, earliest first. */
+    public List<LocalDate> getDates() {
+        return dates;
     }
 
-    public List<String> getRealDates() {
-        return dates.stream().filter(date -> !NONE.equals(date)).toList();
+    /**
+     * Who picked {@code date}. Legacy databases can hold votes for dates the poll does not offer; those
+     * voters are returned here too, and count in {@link #voters()}.
+     */
+    public Set<String> votersFor(LocalDate date) {
+        return Collections.unmodifiableSet(votes.getOrDefault(date, Set.of()));
     }
 
-    public Map<String, Set<String>> getSelections() {
-        return selections;
+    /** Who answered "none of these dates". */
+    public Set<String> getNoneVoters() {
+        return Collections.unmodifiableSet(noneVoters);
     }
 
+    public void addVote(LocalDate date, String userId) {
+        votes.computeIfAbsent(date, _ -> new LinkedHashSet<>()).add(userId);
+    }
+
+    public void addNoneVote(String userId) {
+        noneVoters.add(userId);
+    }
+
+    /** Everyone who has answered, whatever they answered. */
     public Set<String> voters() {
         LinkedHashSet<String> users = new LinkedHashSet<>();
-        for (Set<String> values : selections.values()) {
+        for (Set<String> values : votes.values()) {
             users.addAll(values);
         }
+        users.addAll(noneVoters);
         return users;
     }
 
-    /** Real dates every current voter picked; empty while nobody has voted. */
-    public List<String> datesEveryoneCanAttend() {
+    /** Dates every current voter picked; empty while nobody has voted. */
+    public List<LocalDate> datesEveryoneCanAttend() {
         Set<String> voters = voters();
         if (voters.isEmpty()) {
             return List.of();
         }
-        return getRealDates().stream()
-                .filter(date -> selections.getOrDefault(date, Set.of()).containsAll(voters))
+        return dates.stream()
+                .filter(date -> votes.get(date).containsAll(voters))
                 .toList();
     }
 

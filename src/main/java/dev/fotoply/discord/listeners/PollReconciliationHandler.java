@@ -35,6 +35,7 @@ public class PollReconciliationHandler {
 
                 event.getClient().getChannelById(Snowflake.of(poll.getChannelId()))
                         .ofType(GuildMessageChannel.class)
+                        .doOnNext(channel -> recordGuildIfMissing(poll, channel))
                         .flatMap(channel -> channel.getMessageById(Snowflake.of(poll.getMessageId())))
                         .onErrorResume(fetchError -> {
                             String message = fetchError.getMessage() == null ? "" : fetchError.getMessage();
@@ -52,6 +53,18 @@ public class PollReconciliationHandler {
                         .subscribe();
             }
         });
+    }
+
+    /** Polls created before guilds were recorded learn theirs here, from the channel they live in. */
+    private void recordGuildIfMissing(Poll poll, GuildMessageChannel channel) {
+        if (poll.getGuildId() != null) {
+            return;
+        }
+        try {
+            pollService.setPollGuild(poll.getId(), channel.getGuildId().asString());
+        } catch (Exception e) {
+            LOGGER.warn("Failed recording the guild of poll {}", poll.getId(), e);
+        }
     }
 }
 

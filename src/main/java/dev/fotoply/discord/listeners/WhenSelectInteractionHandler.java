@@ -1,25 +1,22 @@
 package dev.fotoply.discord.listeners;
 
 import dev.fotoply.discord.InteractionIds;
+import dev.fotoply.discord.service.PollMessageService;
 import dev.fotoply.discord.service.PollService;
-import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
-import dev.fotoply.discord.store.SessionStore;
 import dev.fotoply.discord.util.DateUtil;
-import dev.fotoply.discord.util.PollRender;
 import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.SelectMenuInteractionEvent;
-import discord4j.core.object.component.ActionRow;
-import discord4j.core.object.component.SelectMenu;
 import discord4j.core.object.entity.channel.MessageChannel;
-import discord4j.core.spec.MessageCreateMono;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
-import java.util.ArrayList;
+import java.time.LocalDate;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 @Component
@@ -27,131 +24,98 @@ public class WhenSelectInteractionHandler {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(WhenSelectInteractionHandler.class);
 
-    private final PollService pollService;
-    private final PollAttachmentService pollAttachmentService;
-    private final ReminderService reminderService;
+    private static final String UNAVAILABLE = "That date is no longer available. Run /when again.";
 
-    public WhenSelectInteractionHandler(PollService pollService, PollAttachmentService pollAttachmentService, ReminderService reminderService) {
+    private final PollService pollService;
+    private final PollMessageService pollMessageService;
+
+    public WhenSelectInteractionHandler(PollService pollService, PollMessageService pollMessageService) {
         this.pollService = pollService;
-        this.pollAttachmentService = pollAttachmentService;
-        this.reminderService = reminderService;
+        this.pollMessageService = pollMessageService;
     }
 
     public Mono<Void> handleSelect(SelectMenuInteractionEvent event) {
-        if (InteractionIds.WHEN_FIRST.equals(event.getCustomId())) {
+        String customId = event.getCustomId();
+        // The bare ids belong to setup messages from before the state moved into the ids.
+        if (InteractionIds.WHEN_FIRST.equals(customId) || customId.startsWith(InteractionIds.WHEN_FIRST_PREFIX)) {
             return onWhenFirstSelect(event);
         }
-        if (InteractionIds.WHEN_LAST.equals(event.getCustomId())) {
+        if (InteractionIds.WHEN_LAST.equals(customId) || customId.startsWith(InteractionIds.WHEN_LAST_PREFIX)) {
             return onWhenLastSelect(event);
         }
         return Mono.empty();
     }
 
+    /** Old setup messages and tampered ids carry no usable state, so there is nothing safe to act on. */
+    private static Mono<Void> replyExpired(SelectMenuInteractionEvent event) {
+        return Replies.ephemeral(event, "This setup has expired. Run /when again.");
+    }
+
     private Mono<Void> onWhenFirstSelect(SelectMenuInteractionEvent event) {
-        String userId = event.getInteraction().getUser().getId().asString();
-        String channelId = event.getInteraction().getChannelId().asString();
-        SessionStore.Session session = pollService.getOrCreateWhenSession(userId, channelId);
+        Optional<WhenSetup> parsed = WhenSetup.parseFirst(event.getCustomId());
+        if (parsed.isEmpty()) {
+            return replyExpired(event);
+        }
+        WhenSetup setup = parsed.get();
 
         if (event.getValues().isEmpty()) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("No selection received.");
+            return Replies.ephemeral(event, "No selection received.");
         }
 
         String selected = event.getValues().getFirst();
-        List<String> candidates = forSession(session, pollService.listUpcomingUtcDates(90));
-
-        if (InteractionIds.NAV_FIRST_PREV.equals(selected) || InteractionIds.NAV_FIRST_NEXT.equals(selected)) {
-            int shift = InteractionIds.NAV_FIRST_NEXT.equals(selected) ? 23 : -23;
-            session.setFirstDateStartIndex(session.getFirstDateStartIndex() + shift);
-
-            String selectedFirst = session.getFirstDate();
-            String firstPlaceholder = selectedFirst == null ? "Choose first date" : "First date: " + pollService.formatDateLabel(selectedFirst);
-            SelectMenu first = SelectMenu.of(InteractionIds.WHEN_FIRST,
-                            pollService.buildFirstDateOptionsPage(candidates, session.getFirstDateStartIndex(), selectedFirst))
-                    .withPlaceholder(firstPlaceholder)
-                    .withMinValues(1)
-                    .withMaxValues(1);
-
-            SelectMenu last = SelectMenu.of(InteractionIds.WHEN_LAST, List.of(SelectMenu.Option.of("Select first date first", "disabled")))
-                    .disabled()
-                    .withMinValues(1)
-                    .withMaxValues(1)
-                    .withPlaceholder("Choose last date");
-
-            return event.edit()
-                    .withContent("Select a date range")
-                    .withComponents(List.of(ActionRow.of(first), ActionRow.of(last)));
+        List<LocalDate> candidates = WhenSetupMenus.firstDateCandidates(pollService, setup);
+        boolean navigation = InteractionIds.NAV_FIRST_PREV.equals(selected) || InteractionIds.NAV_FIRST_NEXT.equals(selected);
+        // The menu may have been on screen for days: dates that dropped out of the offer are refused.
+        Optional<LocalDate> chosen = navigation ? Optional.empty() : DateUtil.parseIso(selected).filter(candidates::contains);
+        boolean stale = (setup.firstDate() != null && !candidates.contains(setup.firstDate()))
+                || (!navigation && chosen.isEmpty());
+        if (stale) {
+            return Replies.ephemeral(event, UNAVAILABLE);
         }
 
-        if (!pollService.isIsoDate(selected)) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Invalid first date.");
+        WhenSetup next;
+        if (navigation) {
+            int shift = InteractionIds.NAV_FIRST_NEXT.equals(selected) ? WhenSetupMenus.FIRST_PAGE_SIZE : -WhenSetupMenus.FIRST_PAGE_SIZE;
+            next = setup.withPageStart(Math.max(0, Math.min(setup.pageStart() + shift, WhenSetup.MAX_PAGE_START)));
+        } else {
+            next = setup.withFirstDate(chosen.orElseThrow());
         }
-
-        session.setFirstDate(selected);
-        List<SelectMenu.Option> options = new ArrayList<>();
-        List<String> all = forSession(session, pollService.listUpcomingUtcDates(120));
-        int start = Math.max(0, all.indexOf(selected));
-        for (int i = 0; i < 20 && start + i < all.size(); i++) {
-            String date = all.get(start + i);
-            options.add(SelectMenu.Option.of(pollService.formatDateLabel(date), date));
-        }
-
-        SelectMenu first = SelectMenu.of(InteractionIds.WHEN_FIRST,
-                        pollService.buildFirstDateOptionsPage(candidates, session.getFirstDateStartIndex(), selected))
-                .withPlaceholder("First date: " + pollService.formatDateLabel(selected))
-                .withMinValues(1)
-                .withMaxValues(1);
-
-        SelectMenu last = SelectMenu.of(InteractionIds.WHEN_LAST, options)
-                .withPlaceholder("Choose last date")
-                .withMinValues(1)
-                .withMaxValues(1)
-                .disabled(false);
 
         return event.edit()
                 .withContent("Select a date range")
-                .withComponents(List.of(ActionRow.of(first), ActionRow.of(last)));
-    }
-
-    /** Narrows {@code dates} to the weekend days when the setup is weekends only. */
-    private static List<String> forSession(SessionStore.Session session, List<String> dates) {
-        return session.isWeekendsOnly() ? DateUtil.weekendsOnly(dates) : dates;
+                .withComponents(WhenSetupMenus.build(pollService, next));
     }
 
     private Mono<Void> onWhenLastSelect(SelectMenuInteractionEvent event) {
-        String userId = event.getInteraction().getUser().getId().asString();
-        String sessionChannelId = event.getInteraction().getChannelId().asString();
-        SessionStore.Session session = pollService.findWhenSession(userId, sessionChannelId);
-        if (session == null || session.getFirstDate() == null) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Select first date before selecting last date.");
+        Optional<WhenSetup> parsed = WhenSetup.parseLast(event.getCustomId());
+        if (parsed.isEmpty()) {
+            return replyExpired(event);
         }
+        WhenSetup setup = parsed.get();
+        String userId = event.getInteraction().getUser().getId().asString();
 
         if (event.getValues().isEmpty()) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("No selection received.");
+            return Replies.ephemeral(event, "No selection received.");
         }
 
-        String first = session.getFirstDate();
-        String last = event.getValues().getFirst();
-        if (!pollService.isIsoDate(last) || last.compareTo(first) < 0) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Last date must be on or after first date.");
+        // The menu may have been on screen for days: a first date that dropped out of the offer would
+        // start the poll in the past.
+        if (!WhenSetupMenus.firstDateCandidates(pollService, setup).contains(setup.firstDate())) {
+            return Replies.ephemeral(event, UNAVAILABLE);
         }
 
-        List<String> range = forSession(session, pollService.buildDateRangeInclusive(first, last));
+        LocalDate first = setup.firstDate();
+        Optional<LocalDate> last = DateUtil.parseIso(event.getValues().getFirst());
+        if (last.isEmpty() || last.get().isBefore(first)) {
+            return Replies.ephemeral(event, "Last date must be on or after first date.");
+        }
+
+        List<LocalDate> fullRange = pollService.buildDateRangeInclusive(first, last.get());
+        List<LocalDate> range = setup.weekendsOnly() ? DateUtil.weekendsOnly(fullRange) : fullRange;
         if (range.isEmpty() || range.size() > 20) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent(session.isWeekendsOnly()
-                            ? "Range must include 1-20 weekend days."
-                            : "Range must be 1-20 days inclusive.");
+            return Replies.ephemeral(event, setup.weekendsOnly()
+                    ? "Range must include 1-20 weekend days."
+                    : "Range must be 1-20 days inclusive.");
         }
 
         return event.deferEdit()
@@ -160,29 +124,18 @@ public class WhenSelectInteractionHandler {
                         .flatMap(channel -> {
                             try {
                                 String guildId = event.getInteraction().getGuildId().map(Snowflake::asString).orElse(null);
-                                if (session.getRoleIds().isEmpty() && guildId != null) {
-                                    pollService.findDefaultRoleForChannel(guildId, channel.getId().asString())
-                                            .ifPresent(role -> session.getRoleIds().add(role));
+                                Set<String> roleIds = new LinkedHashSet<>();
+                                if (setup.roleId() != null) {
+                                    roleIds.add(setup.roleId());
+                                } else {
+                                    pollService.findDefaultRoleForChannel(channel.getId().asString()).ifPresent(roleIds::add);
                                 }
 
-                                Poll poll = pollService.createPollForDateRange(channel.getId().asString(), userId, range, session.getRoleIds());
-                                Mono<Set<String>> nonRespondersMono = reminderService == null
-                                        ? Mono.just(Set.of())
-                                        : reminderService.nonRespondersForPoll(poll).defaultIfEmpty(Set.of());
-                                return nonRespondersMono
-                                        .flatMap(nonResponders -> pollAttachmentService.buildGridImageFile(poll, event.getInteraction().getGuildId(), event.getClient())
-                                                .flatMap(gridImage -> {
-                                                    MessageCreateMono createMono = channel.createMessage(PollRender.buildContent(poll, nonResponders))
-                                                            .withComponents(PollRender.buildComponents(poll));
-                                                    if (gridImage.isPresent()) {
-                                                        createMono = createMono.withFiles(gridImage.get());
-                                                    }
-                                                    return createMono;
-                                                }))
+                                Poll poll = pollService.createPollForDateRange(channel.getId().asString(), guildId, userId, range, roleIds);
+                                return pollMessageService.post(channel, poll, event.getInteraction().getGuildId())
                                         .flatMap(posted -> {
                                             try {
                                                 pollService.linkPollMessage(poll.getId(), channel.getId().asString(), posted.getId().asString());
-                                                pollService.clearWhenSession(userId, sessionChannelId);
                                                 pollService.recordPollActivity(poll.getId());
                                             } catch (Exception persistError) {
                                                 LOGGER.warn("Failed finalizing created poll {} for user {}", poll.getId(), userId, persistError);
@@ -210,4 +163,3 @@ public class WhenSelectInteractionHandler {
                         .switchIfEmpty(Mono.fromRunnable(() -> LOGGER.warn("Poll creation requires a guild text channel for user {}", userId))));
     }
 }
-

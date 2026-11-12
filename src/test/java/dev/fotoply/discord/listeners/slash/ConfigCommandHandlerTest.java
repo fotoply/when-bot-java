@@ -92,7 +92,7 @@ class ConfigCommandHandlerTest {
         ApplicationCommandInteractionOption reminders = mock(ApplicationCommandInteractionOption.class);
         when(reminders.getName()).thenReturn("reminders");
         when(reminders.getOption("action")).thenReturn(Optional.empty());
-        when(configService.remindersSummary("1", "2")).thenReturn("summary-value");
+        when(configService.remindersSummary("2")).thenReturn("summary-value");
 
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(reminders));
         when(permissionService.isAdmin(perms)).thenReturn(true);
@@ -116,7 +116,7 @@ class ConfigCommandHandlerTest {
         when(reminders.getOption("interval_hours")).thenReturn(Optional.of(intervalOption));
         when(reminders.getOption("start_time")).thenReturn(Optional.of(startTimeOption));
 
-        when(configService.setReminders("1", "2", true, 12L, "08:30", true))
+        when(configService.setReminders("2", true, 12L, "08:30", true))
                 .thenReturn("Invalid start_time. Use HH:mm with minutes at 00, or clear.");
 
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(reminders));
@@ -149,7 +149,7 @@ class ConfigCommandHandlerTest {
         ApplicationCommandInteractionOption ready = mock(ApplicationCommandInteractionOption.class);
         when(ready.getName()).thenReturn("ready");
         when(ready.getOption("action")).thenReturn(Optional.empty());
-        when(configService.readySummary("1", "2")).thenReturn("ready-summary-value");
+        when(configService.readySummary("2")).thenReturn("ready-summary-value");
 
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
         when(permissionService.isAdmin(perms)).thenReturn(true);
@@ -170,7 +170,7 @@ class ConfigCommandHandlerTest {
         when(ready.getOption("action")).thenReturn(Optional.of(actionOption));
         when(ready.getOption("enabled")).thenReturn(Optional.of(enabledOption));
         when(ready.getOption("delay")).thenReturn(Optional.of(delayOption));
-        when(configService.setReady("1", "2", false, "5m", true)).thenReturn(null);
+        when(configService.setReady("2", false, "5m", true)).thenReturn(null);
 
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
         when(permissionService.isAdmin(perms)).thenReturn(true);
@@ -207,7 +207,7 @@ class ConfigCommandHandlerTest {
         when(ready.getOption("action")).thenReturn(Optional.of(actionOption));
         when(ready.getOption("enabled")).thenReturn(Optional.of(enabledOption));
         when(ready.getOption("delay")).thenReturn(Optional.of(delayOption));
-        when(configService.setReady("1", "2", true, "later", true)).thenReturn("Invalid ready delay");
+        when(configService.setReady("2", true, "later", true)).thenReturn("Invalid ready delay");
 
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(ready));
         when(permissionService.isAdmin(perms)).thenReturn(true);
@@ -258,7 +258,7 @@ class ConfigCommandHandlerTest {
         AtomicReference<String> refreshThread = new AtomicReference<>();
         when(globalCommandRegistrar.refreshCommands()).thenAnswer(invocation -> {
             refreshThread.set(Thread.currentThread().getName());
-            return new GlobalCommandRegistrar.RefreshCommandsResult("global", 2, 4);
+            return new GlobalCommandRegistrar.RefreshCommandsResult("global", 4);
         });
 
         ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(refresh));
@@ -268,7 +268,7 @@ class ConfigCommandHandlerTest {
         handler.handle(event).block(Duration.ofSeconds(5));
 
         verify(event.deferReply()).withEphemeral(true);
-        verify(event).editReply("Commands refreshed (global). Deleted: 2, synced: 4.");
+        verify(event).editReply("Commands refreshed (global). Synced: 4.");
         // The refresh is a chain of blocking REST calls; it must not run on the event thread.
         assertThat(refreshThread.get()).startsWith("boundedElastic");
     }
@@ -297,7 +297,7 @@ class ConfigCommandHandlerTest {
     @Test
     void weekendsOnlySubcommand_whenActionMissing_showsSummary() {
         ChatInputInteractionEvent event = weekendsOnlyEvent(Optional.empty(), Optional.empty());
-        when(configService.weekendsOnlySummary("1", "2")).thenReturn("weekends-summary");
+        when(configService.weekendsOnlySummary("2")).thenReturn("weekends-summary");
 
         run(event);
 
@@ -310,7 +310,7 @@ class ConfigCommandHandlerTest {
 
         run(event);
 
-        verify(configService).setWeekendsOnlyDefault("1", "2", true);
+        verify(configService).setWeekendsOnlyDefault("2", true);
         verify(event.reply().withEphemeral(true)).withContent("Weekends-only default enabled.");
     }
 
@@ -320,7 +320,7 @@ class ConfigCommandHandlerTest {
 
         run(event);
 
-        verify(configService).setWeekendsOnlyDefault("1", "2", false);
+        verify(configService).setWeekendsOnlyDefault("2", false);
         verify(event.reply().withEphemeral(true)).withContent("Weekends-only default disabled.");
     }
 
@@ -330,8 +330,7 @@ class ConfigCommandHandlerTest {
 
         run(event);
 
-        verify(configService, org.mockito.Mockito.never()).setWeekendsOnlyDefault(
-                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyBoolean());
+        verify(configService, org.mockito.Mockito.never()).setWeekendsOnlyDefault(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyBoolean());
         verify(event.reply().withEphemeral(true)).withContent("Missing enabled option.");
     }
 

@@ -8,7 +8,9 @@ import discord4j.core.spec.MessageCreateFields;
 import org.junit.jupiter.api.Test;
 
 import java.io.InputStream;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -19,12 +21,14 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static dev.fotoply.discord.TestDates.dates;
+import static dev.fotoply.discord.TestDates.date;
 
 class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenViewModeGrid_buildsAttachment() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         Optional<MessageCreateFields.File> file = PollRender.buildGridImageFile(poll);
@@ -36,9 +40,9 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildContent_whenViewModeGrid_hidesTextDateList() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
-        poll.getSelections().get("2026-04-19").add("u1");
+        poll.addVote(date("2026-04-19"), "u1");
 
         String content = PollRender.buildContent(poll);
 
@@ -49,7 +53,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildContent_whenNotYetVotedIdsProvided_includesMissingFooter() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), Set.of("1234567890"), 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), Set.of("1234567890"), 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         String content = PollRender.buildContent(poll, List.of("u4", "u5"));
@@ -59,7 +63,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenViewModeList_returnsEmpty() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.LIST);
 
         assertThat(PollRender.buildGridImageFile(poll)).isEmpty();
@@ -78,7 +82,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenClosedAndViewModeList_buildsAttachment() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.LIST);
         poll.setClosed(true);
 
@@ -90,7 +94,7 @@ class PollRenderTest {
 
     @Test
     void textRender_buildContent_whenNotYetVotedIsNull_omitsTheFooterEntirely() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         String content = PollRender.buildContent(poll, null);
 
@@ -147,7 +151,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenStreamReadWithZeroLength_readsNothingAndStaysPut() throws Exception {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
@@ -162,7 +166,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenInputStreamReadMultipleTimes_eachReadHasBytes() throws Exception {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
@@ -182,7 +186,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenSingleStreamDrainedTwice_replaysFullImage() throws Exception {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
@@ -200,7 +204,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenStreamRead_yieldsTheImageBytesThemselves() throws Exception {
-        Poll poll = new Poll("poll-stream-bytes", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-stream-bytes", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         byte[] expected = GridImageRenderer.render(poll, List.of());
@@ -216,7 +220,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenReadIntoAnOffsetBuffer_fillsOnlyTheRequestedWindow() throws Exception {
-        Poll poll = new Poll("poll-stream-bulk", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-stream-bulk", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         byte[] expected = GridImageRenderer.render(poll, List.of());
@@ -237,7 +241,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenReadAsksForMoreThanRemains_returnsOnlyTheRemainder() throws Exception {
-        Poll poll = new Poll("poll-stream-tail", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-stream-tail", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         byte[] expected = GridImageRenderer.render(poll, List.of());
@@ -257,7 +261,7 @@ class PollRenderTest {
 
     @Test
     void gridRender_buildGridImageFile_whenStreamReadByteByByte_endsEachPassAtEof() throws Exception {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
 
         MessageCreateFields.File file = PollRender.buildGridImageFile(poll).orElseThrow();
@@ -276,7 +280,7 @@ class PollRenderTest {
 
     @Test
     void roleMention_buildContent_whenRoleSpecificPoll_includesRoleMentionPrefix() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), Set.of("1234567890"), 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), Set.of("1234567890"), 0L);
 
         String content = PollRender.buildContent(poll);
 
@@ -285,7 +289,7 @@ class PollRenderTest {
 
     @Test
     void roleMention_buildContent_whenNonRolePoll_keepsHeaderUnchanged() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         String content = PollRender.buildContent(poll);
 
@@ -295,9 +299,7 @@ class PollRenderTest {
 
     @Test
     void roleMention_buildContent_whenCompactOrTruncated_keepsRoleMentionPrefix() {
-        List<String> dates = IntStream.range(0, 700)
-                .mapToObj(i -> "date-" + i)
-                .toList();
+        List<LocalDate> dates = consecutiveDates("2026-01-01", 700);
         Poll poll = new Poll("poll1", "channel1", "user1", dates, Set.of("1234567890"), 0L);
 
         String content = PollRender.buildContent(poll);
@@ -308,9 +310,9 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenClosed_includesClosedHeaderAndNoneLine() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setClosed(true);
-        poll.getSelections().get(Poll.NONE).add("u2");
+        poll.addNoneVote("u2");
 
         String content = PollRender.buildContent(poll);
 
@@ -320,10 +322,10 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenClosedAndViewModeGrid_stillShowsDateList() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setViewMode(Poll.ViewMode.GRID);
         poll.setClosed(true);
-        poll.getSelections().get("2026-04-19").add("u1");
+        poll.addVote(date("2026-04-19"), "u1");
 
         String content = PollRender.buildContent(poll);
 
@@ -334,20 +336,11 @@ class PollRenderTest {
     }
 
     @Test
-    void listRender_buildContent_whenDateIsNonIso_rendersRawDateLabel() {
-        Poll poll = new Poll("poll-non-iso", "channel1", "user1", List.of("not-a-date"), null, 0L);
-        poll.getSelections().get("not-a-date").add("u1");
-
-        String content = PollRender.buildContent(poll);
-
-        assertThat(content).contains("not-a-date: <@u1>");
-    }
-
-    @Test
     void listRender_buildContent_whenAllRealVotersOnDate_marksStarHighlight() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19", "2026-04-20"), null, 0L);
-        poll.getSelections().get("2026-04-19").addAll(Set.of("u1", "u2"));
-        poll.getSelections().get("2026-04-20").add("u1");
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19", "2026-04-20"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
+        poll.addVote(date("2026-04-19"), "u2");
+        poll.addVote(date("2026-04-20"), "u1");
 
         String content = PollRender.buildContent(poll);
 
@@ -357,8 +350,9 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenVotersExist_includesVotesMentionsFooter() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").addAll(Set.of("u2", "u1"));
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u2");
+        poll.addVote(date("2026-04-19"), "u1");
 
         String content = PollRender.buildContent(poll);
 
@@ -367,8 +361,8 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenNotYetVotedIdsProvided_includesMissingFooter() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), Set.of("1234567890"), 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), Set.of("1234567890"), 0L);
+        poll.addVote(date("2026-04-19"), "u1");
 
         String content = PollRender.buildContent(poll, List.of("u3", "u2"));
 
@@ -377,11 +371,11 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenContentOverLimit_keepsVotesMentionsAndCompactsDates() {
-        List<String> dates = twentyDates();
+        List<LocalDate> dates = twentyDates();
         Poll poll = new Poll("poll1", "channel1", "user1", dates, null, 0L);
         List<String> voters = snowflakes("10000000000000", 20);
-        for (String date : dates) {
-            poll.getSelections().get(date).addAll(voters);
+        for (LocalDate date : dates) {
+            addVotes(poll, date, voters);
         }
 
         String content = PollRender.buildContent(poll);
@@ -396,27 +390,22 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenCompactAndAllVotersOnDate_marksStarHighlight() {
-        List<String> dates = IntStream.rangeClosed(1, 160)
-                .mapToObj(i -> "2026-05-" + String.format("%02d", (i % 28) + 1) + "-" + i)
-                .toList();
+        List<LocalDate> dates = consecutiveDates("2026-05-01", 160);
         Poll poll = new Poll("poll-compact-star", "channel1", "user1", dates, null, 0L);
-        for (String date : dates) {
-            poll.getSelections().put(date, new LinkedHashSet<>(Set.of("u1", "u2")));
+        for (LocalDate date : dates) {
+            addVotes(poll, date, date.equals(dates.getFirst()) ? List.of("u1") : List.of("u1", "u2"));
         }
-        poll.getSelections().put(dates.getFirst(), new LinkedHashSet<>(Set.of("u1")));
 
         String content = PollRender.buildContent(poll);
 
         assertThat(content.length()).isLessThanOrEqualTo(2000);
-        assertThat(content).contains("- " + dates.getFirst() + ": 1 votes");
-        assertThat(content).contains("⭐ " + dates.get(1) + ": 2 votes");
+        assertThat(content).contains("- " + DateUtil.dayMonthLabel(dates.getFirst()) + ": 1 votes");
+        assertThat(content).contains("⭐ " + DateUtil.dayMonthLabel(dates.get(1)) + ": 2 votes");
     }
 
     @Test
     void listRender_buildContent_whenCompactAndNobodyVoted_leavesEveryDateUnstarred() {
-        List<String> dates = IntStream.rangeClosed(1, 260)
-                .mapToObj(i -> "2026-07-" + String.format("%02d", (i % 28) + 1) + "-" + i)
-                .toList();
+        List<LocalDate> dates = consecutiveDates("2026-07-01", 260);
         Poll poll = new Poll("poll-compact-empty", "channel1", "user1", dates, null, 0L);
 
         String content = PollRender.buildContent(poll);
@@ -425,9 +414,27 @@ class PollRenderTest {
         assertThat(content).doesNotContain("⭐");
     }
 
+    /** Open polls keep their buttons, so these ids are a contract with messages that are already posted. */
+    @Test
+    void components_buildComponents_toggleButtons_carryTheIsoDateOrTheNoneMarker() {
+        Poll poll = new Poll("poll-ids", "channel1", "user1", dates("2026-04-19", "2026-05-02"), null, 0L);
+
+        List<String> customIds = PollRender.buildComponents(poll).stream()
+                .map(ActionRow.class::cast)
+                .flatMap(row -> row.getChildren().stream())
+                .map(child -> ((Button) child).getCustomId())
+                .filter(id -> id.startsWith("when:toggle:"))
+                .toList();
+
+        assertThat(customIds).containsExactly(
+                "when:toggle:poll-ids:2026-04-19",
+                "when:toggle:poll-ids:2026-05-02",
+                "when:toggle:poll-ids:__none__");
+    }
+
     @Test
     void components_buildComponents_whenDatesPresent_usesDayMonthButtonLabels() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
 
@@ -445,9 +452,7 @@ class PollRenderTest {
     @Test
     void components_buildComponents_atEveryPollSize_keepsRowsWithinFiveAndKeepsAllControls() {
         for (int dateCount = 0; dateCount <= 30; dateCount++) {
-            List<String> dates = IntStream.range(0, dateCount)
-                    .mapToObj(i -> java.time.LocalDate.of(2026, 4, 1).plusDays(i).toString())
-                    .toList();
+            List<LocalDate> dates = consecutiveDates("2026-04-01", dateCount);
             Poll poll = new Poll("poll-" + dateCount, "channel1", "user1", dates, null, 0L);
 
             List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
@@ -473,9 +478,7 @@ class PollRenderTest {
     @Test
     void components_buildComponents_whenLastDateRowIsFull_givesControlsTheirOwnRow() {
         // 8 dates + "none" = 9 buttons: rows of 5 and 4, so the controls cannot merge into the last row.
-        List<String> dates = IntStream.range(0, 8)
-                .mapToObj(i -> java.time.LocalDate.of(2026, 4, 1).plusDays(i).toString())
-                .toList();
+        List<LocalDate> dates = consecutiveDates("2026-04-01", 8);
         Poll poll = new Poll("poll-9-buttons", "channel1", "user1", dates, null, 0L);
 
         List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
@@ -489,9 +492,7 @@ class PollRenderTest {
     @Test
     void components_buildComponents_whenButtonsExactlyFillTheirRows_addsNoEmptyRow() {
         // 4 dates + "none" = 5 buttons: exactly one full row, then the controls in their own row.
-        List<String> dates = IntStream.range(0, 4)
-                .mapToObj(i -> java.time.LocalDate.of(2026, 4, 1).plusDays(i).toString())
-                .toList();
+        List<LocalDate> dates = consecutiveDates("2026-04-01", 4);
         Poll poll = new Poll("poll-5-buttons", "channel1", "user1", dates, null, 0L);
 
         List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
@@ -504,7 +505,7 @@ class PollRenderTest {
 
     @Test
     void components_buildComponents_whenPollClosed_returnsNoComponents() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setClosed(true);
 
         assertThat(PollRender.buildComponents(poll)).isEmpty();
@@ -512,7 +513,7 @@ class PollRenderTest {
 
     @Test
     void components_buildComponents_whenManyDates_keepsActionRowsWithinFiveButtons() {
-        List<String> dates = IntStream.rangeClosed(1, 12).mapToObj(i -> "2026-05-" + String.format("%02d", i)).toList();
+        List<LocalDate> dates = consecutiveDates("2026-05-01", 12);
         Poll poll = new Poll("poll1", "channel1", "user1", dates, null, 0L);
 
         List<discord4j.core.object.component.TopLevelMessageComponent> components = PollRender.buildComponents(poll);
@@ -524,7 +525,7 @@ class PollRenderTest {
 
     @Test
     void components_buildComponents_whenLastDateRowHasRoom_mergesControlButtonsIntoLastRow() {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
 
@@ -545,10 +546,7 @@ class PollRenderTest {
 
     @Test
     void components_buildComponents_whenLastDateRowFull_addsSeparateControlsRow() {
-        List<String> dates = new ArrayList<>();
-        for (int i = 1; i <= 7; i++) {
-            dates.add("2026-04-" + String.format("%02d", i));
-        }
+        List<LocalDate> dates = consecutiveDates("2026-04-01", 7);
         Poll poll = new Poll("poll1", "channel1", "user1", dates, null, 0L);
 
         List<ActionRow> rows = PollRender.buildComponents(poll).stream().map(ActionRow.class::cast).toList();
@@ -559,17 +557,18 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenFullMentionsTooLong_usesCompactCountsIncludingNoneVotes() {
-        List<String> dates = List.of("2026-04-19", "2026-04-20", "2026-04-21", "2026-04-22");
+        List<LocalDate> dates = dates("2026-04-19", "2026-04-20", "2026-04-21", "2026-04-22");
         Poll poll = new Poll("poll-compact", "channel1", "user1", dates, null, 0L);
 
         Set<String> voters = new HashSet<>();
         for (int i = 1; i <= 120; i++) {
             voters.add("u" + i);
         }
-        for (String date : dates) {
-            poll.getSelections().put(date, new LinkedHashSet<>(voters));
+        for (LocalDate date : dates) {
+            addVotes(poll, date, voters);
         }
-        poll.getSelections().get(Poll.NONE).addAll(Set.of("u999", "u998"));
+        poll.addNoneVote("u999");
+        poll.addNoneVote("u998");
 
         String content = PollRender.buildContent(poll);
 
@@ -580,7 +579,7 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenRoleMentionsAndVotesOverflow_keepsRolesAndDatesAndShortensVotes() {
-        List<String> dates = List.of("2026-04-19");
+        List<LocalDate> dates = dates("2026-04-19");
         Set<String> roles = new LinkedHashSet<>();
         for (int i = 1; i <= 60; i++) {
             roles.add("role-" + i + "-long-id");
@@ -588,7 +587,7 @@ class PollRenderTest {
         Poll poll = new Poll("poll-overflow-votes", "channel1", "user1", dates, roles, 0L);
 
         for (int i = 1; i <= 180; i++) {
-            poll.getSelections().get("2026-04-19").add("v" + i);
+            poll.addVote(date("2026-04-19"), "v" + i);
         }
 
         String content = PollRender.buildContent(poll);
@@ -602,9 +601,9 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenVotesLineAloneOverflows_keepsDatesAndTruncatesVotesWithEllipsis() {
-        Poll poll = new Poll("poll-overflow-truncate", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-overflow-truncate", "channel1", "user1", dates("2026-04-19"), null, 0L);
         for (int i = 1; i <= 700; i++) {
-            poll.getSelections().get("2026-04-19").add("very-long-user-id-" + i);
+            poll.addVote(date("2026-04-19"), "very-long-user-id-" + i);
         }
 
         String content = PollRender.buildContent(poll);
@@ -620,12 +619,12 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenContentIsExactlyAtTheLimit_keepsTheFullView() {
-        Poll poll = new Poll("poll-exact-limit", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-exact-limit", "channel1", "user1", dates("2026-04-19"), null, 0L);
         for (int i = 1; i <= 44; i++) {
-            poll.getSelections().get("2026-04-19").add("10000000000000%04d".formatted(i));
+            poll.addVote(date("2026-04-19"), "10000000000000%04d".formatted(i));
         }
         // Sized so the full, mention-by-mention rendering comes to exactly 2000 characters.
-        poll.getSelections().get("2026-04-19").add("z".repeat(16));
+        poll.addVote(date("2026-04-19"), "z".repeat(16));
 
         String content = PollRender.buildContent(poll);
 
@@ -638,14 +637,11 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenTheHeaderEatsTheBudget_keepsAsManyDateRowsAsFitAndMarksTheRest() {
-        List<String> dates = new ArrayList<>();
-        for (int day = 1; day <= 20; day++) {
-            dates.add("2026-05-%02d".formatted(day));
-        }
+        List<LocalDate> dates = consecutiveDates("2026-05-01", 20);
         Set<String> roles = new LinkedHashSet<>(snowflakes("90000000000000", 80));
 
         Poll poll = new Poll("poll-date-budget", "channel1", "user1", dates, roles, 0L);
-        poll.getSelections().get(dates.getFirst()).addAll(snowflakes("10000000000000", 30));
+        addVotes(poll, dates.getFirst(), snowflakes("10000000000000", 30));
 
         String content = PollRender.buildContent(poll);
 
@@ -665,9 +661,9 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenVotesLineIsTruncated_cutsWholeMentionsOnly() {
-        Poll poll = new Poll("poll-split-mention", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-split-mention", "channel1", "user1", dates("2026-04-19"), null, 0L);
         List<String> voters = snowflakes("10000000000000", 700);
-        poll.getSelections().get("2026-04-19").addAll(voters);
+        addVotes(poll, date("2026-04-19"), voters);
 
         String content = PollRender.buildContent(poll);
 
@@ -679,8 +675,8 @@ class PollRenderTest {
     @Test
     void listRender_buildContent_whenRoleMentionsFillTheHeader_cutsWholeRoleMentionsOnly() {
         Set<String> roles = new LinkedHashSet<>(snowflakes("90000000000000", 120));
-        Poll poll = new Poll("poll-split-role", "channel1", "user1", List.of("2026-04-19"), roles, 0L);
-        poll.getSelections().get("2026-04-19").addAll(snowflakes("10000000000000", 40));
+        Poll poll = new Poll("poll-split-role", "channel1", "user1", dates("2026-04-19"), roles, 0L);
+        addVotes(poll, date("2026-04-19"), snowflakes("10000000000000", 40));
 
         String content = PollRender.buildContent(poll);
 
@@ -690,7 +686,7 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenPollClosed_omitsNotYetVotedFooter() {
-        Poll poll = new Poll("poll-closed-footer", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-closed-footer", "channel1", "user1", dates("2026-04-19"), null, 0L);
         poll.setClosed(true);
 
         String content = PollRender.buildContent(poll, List.of("u4", "u5"));
@@ -710,7 +706,7 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenWeekendsOnly_marksEachSkippedStretchWithASubtleGapLine() {
-        List<String> dates = List.of("2026-11-13", "2026-11-14", "2026-11-15", "2026-11-20", "2026-11-21", "2026-11-22");
+        List<LocalDate> dates = dates("2026-11-13", "2026-11-14", "2026-11-15", "2026-11-20", "2026-11-21", "2026-11-22");
         Poll poll = new Poll("poll-weekends", "channel1", "user1", dates, null, 0L);
 
         String content = PollRender.buildContent(poll);
@@ -729,11 +725,11 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenCompactAndDatesSkipped_keepsTheGapLine() {
-        List<String> dates = List.of("2026-11-15", "2026-11-20");
+        List<LocalDate> dates = dates("2026-11-15", "2026-11-20");
         Poll poll = new Poll("poll-weekends-compact", "channel1", "user1", dates, null, 0L);
         List<String> voters = snowflakes("30000000000000", 60);
-        poll.getSelections().get("2026-11-15").addAll(voters);
-        poll.getSelections().get("2026-11-20").addAll(voters);
+        addVotes(poll, date("2026-11-15"), voters);
+        addVotes(poll, date("2026-11-20"), voters);
 
         String content = PollRender.buildContent(poll);
 
@@ -742,24 +738,29 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenDatesAreConsecutive_addsNoGapLine() {
-        Poll poll = new Poll("poll-consecutive", "channel1", "user1", List.of("2026-11-14", "2026-11-15"), null, 0L);
+        Poll poll = new Poll("poll-consecutive", "channel1", "user1", dates("2026-11-14", "2026-11-15"), null, 0L);
 
         assertThat(PollRender.buildContent(poll)).doesNotContain("-#");
     }
 
-    private static List<String> twentyDates() {
-        List<String> dates = new ArrayList<>();
-        for (int day = 1; day <= 20; day++) {
-            dates.add("2026-04-%02d".formatted(day));
-        }
-        return dates;
+    private static List<LocalDate> twentyDates() {
+        return consecutiveDates("2026-04-01", 20);
+    }
+
+    private static List<LocalDate> consecutiveDates(String first, int count) {
+        LocalDate start = date(first);
+        return IntStream.range(0, count).mapToObj(start::plusDays).toList();
+    }
+
+    private static void addVotes(Poll poll, LocalDate date, Collection<String> voters) {
+        voters.forEach(voter -> poll.addVote(date, voter));
     }
 
     @Test
     void listRender_buildContent_whenEverythingFits_keepsBothDatesAndFooter() {
-        List<String> dates = twentyDates();
+        List<LocalDate> dates = twentyDates();
         Poll poll = new Poll("poll-footer-fits", "channel1", "user1", dates, null, 0L);
-        poll.getSelections().get(dates.getFirst()).add("100000000000000001");
+        poll.addVote(dates.getFirst(), "100000000000000001");
 
         String content = PollRender.buildContent(poll, List.of("200000000000000001"));
 
@@ -770,11 +771,11 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenFooterWouldNotFit_dropsFooterAndKeepsEveryDate() {
-        List<String> dates = twentyDates();
+        List<LocalDate> dates = twentyDates();
         Poll poll = new Poll("poll-footer-overflow", "channel1", "user1", dates, null, 0L);
         for (String voter : snowflakes("10000000000000", 60)) {
-            for (String date : dates) {
-                poll.getSelections().get(date).add(voter);
+            for (LocalDate date : dates) {
+                poll.addVote(date, voter);
             }
         }
 
@@ -783,7 +784,7 @@ class PollRenderTest {
         // Dates are the poll; the footer is the part that gives way.
         assertThat(content).doesNotContain("Not yet voted");
         assertThat(content).doesNotContain("truncated");
-        for (String date : dates) {
+        for (LocalDate date : dates) {
             assertThat(content).contains(DateUtil.dayMonthLabel(date));
         }
         assertThat(content.length()).isLessThanOrEqualTo(2000);
@@ -791,18 +792,16 @@ class PollRenderTest {
 
     @Test
     void listRender_buildContent_whenVotesStillDoNotFitWithoutFooter_shortensVotesAndKeepsEveryDate() {
-        List<String> dates = twentyDates();
+        List<LocalDate> dates = twentyDates();
         Poll poll = new Poll("poll-votes-shortened", "channel1", "user1", dates, null, 0L);
-        for (String voter : snowflakes("10000000000000", 80)) {
-            poll.getSelections().get(dates.getFirst()).add(voter);
-        }
+        addVotes(poll, dates.getFirst(), snowflakes("10000000000000", 80));
 
         String content = PollRender.buildContent(poll, snowflakes("20000000000000", 10));
 
         // Footer first, then the votes list - a poll caps out at 20 dates, so the dates always fit.
         assertThat(content).doesNotContain("Not yet voted");
         assertThat(content).doesNotContain("... (truncated)");
-        for (String date : dates) {
+        for (LocalDate date : dates) {
             assertThat(content).contains(DateUtil.dayMonthLabel(date));
         }
         assertThat(content).contains("Votes: ");

@@ -1,9 +1,9 @@
 package dev.fotoply.discord.listeners.slash;
 
 import dev.fotoply.discord.GlobalCommandRegistrar;
+import dev.fotoply.discord.listeners.Replies;
 import dev.fotoply.discord.service.ConfigService;
 import dev.fotoply.discord.service.PermissionService;
-import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
 import discord4j.core.object.command.ApplicationCommandInteractionOption;
 import discord4j.core.object.command.ApplicationCommandInteractionOptionValue;
@@ -49,49 +49,39 @@ public class ConfigCommandHandler implements SlashCommandHandler {
 
     private Mono<Void> handleInternal(ChatInputInteractionEvent event, PermissionSet perms) {
         if (!permissionService.isAdmin(perms)) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Admin only command.");
+            return Replies.ephemeral(event, "Admin only command.");
         }
 
-        String guildId = event.getInteraction().getGuildId().map(Snowflake::asString).orElse(null);
         String channelId = event.getInteraction().getChannelId().asString();
-        if (guildId == null) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("This command can only run in a guild channel.");
+        if (event.getInteraction().getGuildId().isEmpty()) {
+            return Replies.ephemeral(event, "This command can only run in a guild channel.");
         }
 
         Optional<ApplicationCommandInteractionOption> sub = event.getOptions().stream().findFirst();
         if (sub.isEmpty()) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Missing subcommand");
+            return Replies.ephemeral(event, "Missing subcommand");
         }
 
-        return switch (sub.get().getName()) {
-            case "default-role" -> handleDefaultRoleConfig(event, guildId, channelId, sub.get());
-            case "reminders" -> handleRemindersConfig(event, guildId, channelId, sub.get());
-            case "ready" -> handleReadyConfig(event, guildId, channelId, sub.get());
-            case "weekends-only" -> handleWeekendsOnlyConfig(event, guildId, channelId, sub.get());
+        ApplicationCommandInteractionOption subcommand = sub.get();
+        return switch (subcommand.getName()) {
+            case "default-role" -> handleDefaultRoleConfig(event, channelId, subcommand);
+            case "reminders" -> handleRemindersConfig(event, channelId, subcommand);
+            case "ready" -> handleReadyConfig(event, channelId, subcommand);
+            case "weekends-only" -> handleWeekendsOnlyConfig(event, channelId, subcommand);
             case "refresh-commands" -> handleRefreshCommands(event);
-            default -> event.reply()
-                    .withEphemeral(true)
-                    .withContent("Unknown config subcommand");
+            default -> Replies.ephemeral(event, "Unknown config subcommand");
         };
     }
 
     /**
-     * A refresh is a chain of blocking REST calls (list, delete, bulk overwrite) that can take longer
-     * than Discord's 3 second window for a first response, so the reply is deferred and the work runs
-     * off the event thread.
+     * A refresh is a blocking REST call that can take longer than Discord's 3 second window for a
+     * first response, so the reply is deferred and the work runs off the event thread.
      */
     private Mono<Void> handleRefreshCommands(ChatInputInteractionEvent event) {
         return event.deferReply().withEphemeral(true)
                 .then(Mono.fromCallable(globalCommandRegistrar::refreshCommands)
                         .subscribeOn(Schedulers.boundedElastic())
-                        .map(result -> "Commands refreshed (" + result.scope() + "). Deleted: "
-                                + result.deletedCount() + ", synced: " + result.syncedCount() + ".")
+                        .map(result -> "Commands refreshed (" + result.scope() + "). Synced: " + result.syncedCount() + ".")
                         .onErrorResume(refreshError -> {
                             LOGGER.warn("Failed refreshing commands", refreshError);
                             return Mono.just("Failed to refresh commands. Check logs for details.");
@@ -100,155 +90,104 @@ public class ConfigCommandHandler implements SlashCommandHandler {
                 .then();
     }
 
-    private Mono<Void> handleRemindersConfig(ChatInputInteractionEvent event, String guildId, String channelId,
+    private Mono<Void> handleRemindersConfig(ChatInputInteractionEvent event, String channelId,
                                              ApplicationCommandInteractionOption subcommand) {
-        String action = subcommand.getOption("action")
-                .flatMap(ApplicationCommandInteractionOption::getValue)
-                .map(ApplicationCommandInteractionOptionValue::asString)
-                .orElse("show");
-
+        String action = action(subcommand);
         if ("show".equals(action)) {
-            return event.reply().withEphemeral(true)
-                    .withContent(configService.remindersSummary(guildId, channelId));
+            return Replies.ephemeral(event, configService.remindersSummary(channelId));
         }
-
         if (!"set".equals(action)) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Unknown action");
+            return Replies.ephemeral(event, "Unknown action");
         }
 
-        Boolean enabled = subcommand.getOption("enabled")
-                .flatMap(ApplicationCommandInteractionOption::getValue)
-                .map(ApplicationCommandInteractionOptionValue::asBoolean)
-                .orElse(null);
+        Boolean enabled = booleanOption(subcommand, "enabled").orElse(null);
+        Long intervalHours = longOption(subcommand, "interval_hours").orElse(null);
+        Optional<String> startTime = presentTextOption(subcommand, "start_time");
 
-        Long intervalHours = subcommand.getOption("interval_hours")
-                .flatMap(ApplicationCommandInteractionOption::getValue)
-                .map(ApplicationCommandInteractionOptionValue::asLong)
-                .orElse(null);
-
-        boolean hasStartTime = subcommand.getOption("start_time").isPresent();
-        String startTime = subcommand.getOption("start_time")
-                .map(option -> option.getValue().map(ApplicationCommandInteractionOptionValue::asString).orElse(""))
-                .orElse(null);
-
-        String validationError = configService.setReminders(guildId, channelId, enabled, intervalHours, startTime, hasStartTime);
-        if (validationError != null) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent(validationError);
-        }
-
-        return event.reply()
-                .withEphemeral(true)
-                .withContent("Reminders config updated.");
+        String validationError = configService.setReminders(channelId, enabled, intervalHours,
+                startTime.orElse(null), startTime.isPresent());
+        return Replies.ephemeral(event, validationError != null ? validationError : "Reminders config updated.");
     }
 
-    private Mono<Void> handleReadyConfig(ChatInputInteractionEvent event, String guildId, String channelId,
+    private Mono<Void> handleReadyConfig(ChatInputInteractionEvent event, String channelId,
                                          ApplicationCommandInteractionOption subcommand) {
-        String action = subcommand.getOption("action")
-                .flatMap(ApplicationCommandInteractionOption::getValue)
-                .map(ApplicationCommandInteractionOptionValue::asString)
-                .orElse("show");
-
+        String action = action(subcommand);
         if ("show".equals(action)) {
-            return event.reply().withEphemeral(true)
-                    .withContent(configService.readySummary(guildId, channelId));
+            return Replies.ephemeral(event, configService.readySummary(channelId));
         }
-
         if (!"set".equals(action)) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent("Unknown action");
+            return Replies.ephemeral(event, "Unknown action");
         }
 
-        Boolean enabled = subcommand.getOption("enabled")
-                .flatMap(ApplicationCommandInteractionOption::getValue)
-                .map(ApplicationCommandInteractionOptionValue::asBoolean)
-                .orElse(null);
+        Boolean enabled = booleanOption(subcommand, "enabled").orElse(null);
+        Optional<String> delay = presentTextOption(subcommand, "delay");
 
-        boolean hasDelay = subcommand.getOption("delay").isPresent();
-        String delayRaw = subcommand.getOption("delay")
-                .map(option -> option.getValue().map(ApplicationCommandInteractionOptionValue::asString).orElse(""))
-                .orElse(null);
-
-        String validationError = configService.setReady(guildId, channelId, enabled, delayRaw, hasDelay);
-        if (validationError != null) {
-            return event.reply()
-                    .withEphemeral(true)
-                    .withContent(validationError);
-        }
-
-        return event.reply()
-                .withEphemeral(true)
-                .withContent("Ready config updated.");
+        String validationError = configService.setReady(channelId, enabled, delay.orElse(null), delay.isPresent());
+        return Replies.ephemeral(event, validationError != null ? validationError : "Ready config updated.");
     }
 
-    private Mono<Void> handleWeekendsOnlyConfig(ChatInputInteractionEvent event, String guildId, String channelId,
+    private Mono<Void> handleWeekendsOnlyConfig(ChatInputInteractionEvent event, String channelId,
                                                 ApplicationCommandInteractionOption subcommand) {
-        String action = subcommand.getOption("action")
-                .flatMap(ApplicationCommandInteractionOption::getValue)
-                .map(ApplicationCommandInteractionOptionValue::asString)
-                .orElse("show");
-
-        return switch (action) {
-            case "show" -> event.reply().withEphemeral(true)
-                    .withContent(configService.weekendsOnlySummary(guildId, channelId));
-            case "set" -> subcommand.getOption("enabled")
-                    .flatMap(ApplicationCommandInteractionOption::getValue)
-                    .map(ApplicationCommandInteractionOptionValue::asBoolean)
+        return switch (action(subcommand)) {
+            case "show" -> Replies.ephemeral(event, configService.weekendsOnlySummary(channelId));
+            case "set" -> booleanOption(subcommand, "enabled")
                     .map(enabled -> {
-                        configService.setWeekendsOnlyDefault(guildId, channelId, enabled);
-                        return event.reply()
-                                .withEphemeral(true)
-                                .withContent("Weekends-only default " + (enabled ? "enabled." : "disabled."));
+                        configService.setWeekendsOnlyDefault(channelId, enabled);
+                        return Replies.ephemeral(event, "Weekends-only default " + (enabled ? "enabled." : "disabled."));
                     })
-                    .orElseGet(() -> event.reply()
-                            .withEphemeral(true)
-                            .withContent("Missing enabled option."));
-            default -> event.reply()
-                    .withEphemeral(true)
-                    .withContent("Unknown action");
+                    .orElseGet(() -> Replies.ephemeral(event, "Missing enabled option."));
+            default -> Replies.ephemeral(event, "Unknown action");
         };
     }
 
-    private Mono<Void> handleDefaultRoleConfig(ChatInputInteractionEvent event, String guildId, String channelId,
+    private Mono<Void> handleDefaultRoleConfig(ChatInputInteractionEvent event, String channelId,
                                                ApplicationCommandInteractionOption subcommand) {
-        String action = subcommand.getOption("action")
-                .flatMap(ApplicationCommandInteractionOption::getValue)
-                .map(ApplicationCommandInteractionOptionValue::asString)
-                .orElse("show");
-
-        return switch (action) {
-            case "show" -> {
-                Optional<String> value = configService.getDefaultRole(guildId, channelId);
-                yield event.reply()
-                        .withEphemeral(true)
-                        .withContent(value.map(roleId -> "Default role: <@&" + roleId + ">")
-                                .orElse("Default role is not set."));
-            }
+        return switch (action(subcommand)) {
+            case "show" -> Replies.ephemeral(event, configService.getDefaultRole(channelId)
+                    .map(roleId -> "Default role: <@&" + roleId + ">")
+                    .orElse("Default role is not set."));
             case "clear" -> {
-                configService.clearDefaultRole(guildId, channelId);
-                yield event.reply()
-                        .withEphemeral(true)
-                        .withContent("Default role cleared.");
+                configService.clearDefaultRole(channelId);
+                yield Replies.ephemeral(event, "Default role cleared.");
             }
-            case "set" -> subcommand.getOption("role")
-                    .flatMap(ApplicationCommandInteractionOption::getValue)
+            case "set" -> valueOption(subcommand, "role")
                     .map(value -> value.asRole().flatMap(role -> {
-                        configService.setDefaultRole(guildId, channelId, role.getId().asString());
-                        return event.reply()
-                                .withEphemeral(true)
-                                .withContent("Default role set to <@&" + role.getId().asString() + ">.");
+                        configService.setDefaultRole(channelId, role.getId().asString());
+                        return Replies.ephemeral(event, "Default role set to <@&" + role.getId().asString() + ">.");
                     }))
-                    .orElseGet(() -> event.reply()
-                            .withEphemeral(true)
-                            .withContent("Missing role option."));
-            default -> event.reply()
-                    .withEphemeral(true)
-                    .withContent("Unknown action");
+                    .orElseGet(() -> Replies.ephemeral(event, "Missing role option."));
+            default -> Replies.ephemeral(event, "Unknown action");
         };
+    }
+
+    /** The subcommand's {@code action} option; a missing action means "show". */
+    private static String action(ApplicationCommandInteractionOption subcommand) {
+        return stringOption(subcommand, "action").orElse("show");
+    }
+
+    private static Optional<ApplicationCommandInteractionOptionValue> valueOption(
+            ApplicationCommandInteractionOption subcommand, String name) {
+        return subcommand.getOption(name).flatMap(ApplicationCommandInteractionOption::getValue);
+    }
+
+    private static Optional<String> stringOption(ApplicationCommandInteractionOption subcommand, String name) {
+        return valueOption(subcommand, name).map(ApplicationCommandInteractionOptionValue::asString);
+    }
+
+    private static Optional<Boolean> booleanOption(ApplicationCommandInteractionOption subcommand, String name) {
+        return valueOption(subcommand, name).map(ApplicationCommandInteractionOptionValue::asBoolean);
+    }
+
+    private static Optional<Long> longOption(ApplicationCommandInteractionOption subcommand, String name) {
+        return valueOption(subcommand, name).map(ApplicationCommandInteractionOptionValue::asLong);
+    }
+
+    /**
+     * Text of an option that was supplied, or empty if the option is absent. An option that is present
+     * without a value yields "", so callers can tell "clear this" from "leave this alone".
+     */
+    private static Optional<String> presentTextOption(ApplicationCommandInteractionOption subcommand, String name) {
+        return subcommand.getOption(name)
+                .map(option -> option.getValue().map(ApplicationCommandInteractionOptionValue::asString).orElse(""));
     }
 }
-

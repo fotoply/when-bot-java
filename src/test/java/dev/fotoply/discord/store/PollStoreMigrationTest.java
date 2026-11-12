@@ -1,10 +1,16 @@
 package dev.fotoply.discord.store;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import dev.fotoply.discord.ChannelConfigKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -25,6 +31,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.spy;
+import static dev.fotoply.discord.TestDates.date;
+import static dev.fotoply.discord.TestDates.dates;
 
 /** Schema creation and legacy-database upgrades, separated from ordinary store behaviour. */
 class PollStoreMigrationTest {
@@ -61,14 +69,16 @@ class PollStoreMigrationTest {
 
             stmt.execute("INSERT INTO polls(id, channel_id, creator_id, message_id, closed) VALUES ('p1', 'c1', 'u1', 'm1', 0)");
             stmt.execute("INSERT INTO poll_dates(poll_id, date) VALUES ('p1', '2026-04-19')");
-            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('p1', 'legacy-extra-date', 'u2')");
+            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('p1', '2026-05-05', 'u2')");
+            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('p1', 'legacy-extra-date', 'u3')");
             stmt.execute("UPDATE polls SET closed = 0 WHERE id = 'p1'");
         }
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
             Poll poll = store.findById("p1").orElseThrow();
-            assertThat(poll.getSelections()).containsKey("legacy-extra-date");
-            assertThat(poll.getSelections().get("legacy-extra-date")).contains("u2");
+            assertThat(poll.getDates()).containsExactly(date("2026-04-19"));
+            assertThat(poll.votersFor(date("2026-05-05"))).containsExactly("u2");
+            assertThat(poll.voters()).doesNotContain("u3");
 
             assertThat(columnExists(db, "polls", "view_mode")).isTrue();
             assertThat(columnExists(db, "polls", "reminder_message_id")).isTrue();
@@ -79,6 +89,64 @@ class PollStoreMigrationTest {
 
         try (PollStore ignored = new PollStore(new ObjectMapper(), db)) {
             assertThat(columnExists(db, "polls", "view_mode")).isTrue();
+        }
+    }
+
+    /** Legacy databases have no foreign key, so a vote for a date missing from poll_dates is still a shown date. */
+    @Test
+    void dbMigration_toggleVote_whenLegacyVoteDateMissingFromPollDates_stillTogglesIt() throws Exception {
+        Path db = tempDir.resolve("legacy-orphan-vote.db");
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE polls (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, creator_id TEXT NOT NULL, message_id TEXT NULL, closed INTEGER NOT NULL DEFAULT 0)");
+            stmt.execute("CREATE TABLE poll_dates (poll_id TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (poll_id, date))");
+            stmt.execute("CREATE TABLE poll_votes (poll_id TEXT NOT NULL, date TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (poll_id, date, user_id))");
+            stmt.execute("INSERT INTO polls(id, channel_id, creator_id, message_id, closed) VALUES ('p1', 'c1', 'u1', 'm1', 0)");
+            stmt.execute("INSERT INTO poll_dates(poll_id, date) VALUES ('p1', '2026-04-19')");
+            stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('p1', '2026-05-05', 'u2')");
+        }
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            assertThat(store.toggleVote("p1", date("2026-05-05"), "u2")).isTrue();
+            assertThat(store.findById("p1").orElseThrow().votersFor(date("2026-05-05"))).isEmpty();
+        }
+    }
+
+    /** Nothing in the stored data is trusted to be a date: a value that is neither an ISO date nor the none marker is dropped, loudly. */
+    @Test
+    void dbMigration_load_whenStoredValueIsNotAnIsoDateOrNone_skipsItAndLogsAWarning() throws Exception {
+        Path db = tempDir.resolve("garbage-dates.db");
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        Logger storeLogger = (Logger) LoggerFactory.getLogger(PollStore.class);
+        logs.start();
+        storeLogger.addAppender(logs);
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            String pollId = store.createPoll("c1", "u1", dates("2026-04-19", "2026-04-20"), null).getId();
+            store.toggleVote(pollId, date("2026-04-19"), "u2");
+            store.toggleNone(pollId, "u3");
+            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+                 Statement stmt = conn.createStatement()) {
+                stmt.execute("INSERT INTO poll_dates(poll_id, date) VALUES ('" + pollId + "', 'sometime-in-may')");
+                stmt.execute("INSERT INTO poll_votes(poll_id, date, user_id) VALUES ('" + pollId + "', 'sometime-in-may', 'u4')");
+                stmt.execute("UPDATE polls SET ready_notified_at = 5, ready_notified_dates = '[\"2026-04-19\",\"soon\"]' WHERE id = '" + pollId + "'");
+            }
+
+            Poll poll = store.findById(pollId).orElseThrow();
+
+            assertThat(poll.getDates()).containsExactly(date("2026-04-19"), date("2026-04-20"));
+            assertThat(poll.votersFor(date("2026-04-19"))).containsExactly("u2");
+            assertThat(poll.getNoneVoters()).containsExactly("u3");
+            assertThat(poll.voters()).containsExactlyInAnyOrder("u2", "u3");
+            assertThat(poll.getReadyNotifiedDates()).containsExactly(date("2026-04-19"));
+            assertThat(logs.list).filteredOn(event -> event.getLevel() == Level.WARN)
+                    .extracting(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.contains("'sometime-in-may'") && message.contains("poll_dates.date"))
+                    .anyMatch(message -> message.contains("'sometime-in-may'") && message.contains("poll_votes.date"))
+                    .anyMatch(message -> message.contains("'soon'") && message.contains("ready_notified_dates"));
+        } finally {
+            storeLogger.detachAppender(logs);
         }
     }
 
@@ -111,8 +179,62 @@ class PollStoreMigrationTest {
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
             assertThat(columnExists(db, "polls", "ready_notified_dates")).isTrue();
-            assertThat(store.findById("notified").orElseThrow().getReadyNotifiedDates()).containsExactly("2026-04-20");
+            assertThat(store.findById("notified").orElseThrow().getReadyNotifiedDates()).containsExactly(date("2026-04-20"));
             assertThat(store.findById("pending").orElseThrow().getReadyNotifiedDates()).isNull();
+        }
+    }
+
+    /**
+     * Older databases keyed channel settings by guild and channel and kept the reminder throttle in
+     * there too. Upgrading must keep every setting, prefer a real guild's row over one written under
+     * an empty guild id, and hand each poll its channel's last reminder time.
+     */
+    @Test
+    void dbMigration_constructor_whenChannelConfigKeyedByGuild_rekeysByChannelAndMovesReminderStateOntoPolls() throws Exception {
+        Path db = tempDir.resolve("config-by-guild.db");
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            stmt.execute("CREATE TABLE polls (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, creator_id TEXT NOT NULL, message_id TEXT NULL, closed INTEGER NOT NULL DEFAULT 0, view_mode TEXT NOT NULL DEFAULT 'LIST', reminder_message_id TEXT NULL, roles TEXT NULL, ready_notified_at INTEGER NULL, ready_notified_dates TEXT NULL, created_at INTEGER NOT NULL DEFAULT 0)");
+            stmt.execute("CREATE TABLE poll_dates (poll_id TEXT NOT NULL, date TEXT NOT NULL, PRIMARY KEY (poll_id, date))");
+            stmt.execute("CREATE TABLE poll_votes (poll_id TEXT NOT NULL, date TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (poll_id, date, user_id))");
+            stmt.execute("CREATE TABLE channel_config (guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (guild_id, channel_id, key))");
+
+            stmt.execute("INSERT INTO polls(id, channel_id, creator_id, closed) VALUES ('open-reminded', 'c1', 'u1', 0)");
+            stmt.execute("INSERT INTO polls(id, channel_id, creator_id, closed) VALUES ('closed-reminded', 'c1', 'u1', 1)");
+            stmt.execute("INSERT INTO polls(id, channel_id, creator_id, closed) VALUES ('open-never-reminded', 'c2', 'u1', 0)");
+
+            stmt.execute("INSERT INTO channel_config VALUES ('g1', 'c1', 'reminders.enabled', 'false')");
+            stmt.execute("INSERT INTO channel_config VALUES ('', 'c1', 'reminders.enabled', 'true')");
+            stmt.execute("INSERT INTO channel_config VALUES ('', 'c1', 'reminders.lastSent', '111')");
+            stmt.execute("INSERT INTO channel_config VALUES ('g1', 'c1', 'reminders.lastSent', '222')");
+            stmt.execute("INSERT INTO channel_config VALUES ('g1', 'c1', 'reminders.lastSlot', '333')");
+            stmt.execute("INSERT INTO channel_config VALUES ('g1', 'c2', 'default_role', 'role-7')");
+            stmt.execute("INSERT INTO channel_config VALUES ('', 'c3', 'ready.delayMs', '2000')");
+        }
+
+        // Opened twice: the second start must find nothing left to migrate and change nothing.
+        for (int start = 1; start <= 2; start++) {
+            try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+                assertThat(columnExists(db, "channel_config", "guild_id")).isFalse();
+                assertThat(columnExists(db, "polls", "guild_id")).isTrue();
+                assertThat(columnExists(db, "polls", "last_reminded_at")).isTrue();
+
+                assertThat(store.getChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED)).contains("false");
+                assertThat(store.getChannelConfig("c2", ChannelConfigKeys.DEFAULT_ROLE)).contains("role-7");
+                assertThat(store.getChannelConfig("c3", ChannelConfigKeys.READY_DELAY_MS)).contains("2000");
+                assertThat(store.getChannelConfig("c1", "reminders.lastSent")).isEmpty();
+                assertThat(store.getChannelConfig("c1", "reminders.lastSlot")).isEmpty();
+
+                assertThat(store.findById("open-reminded").orElseThrow().getLastRemindedAt()).isEqualTo(222L);
+                assertThat(store.findById("closed-reminded").orElseThrow().getLastRemindedAt()).isEqualTo(222L);
+                assertThat(store.findById("open-never-reminded").orElseThrow().getLastRemindedAt()).isNull();
+                assertThat(store.findById("open-reminded").orElseThrow().getGuildId()).isNull();
+
+                // The migrated table takes writes like a fresh one.
+                store.setChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED, "false");
+                assertThat(store.getChannelConfig("c1", ChannelConfigKeys.REMINDERS_ENABLED)).contains("false");
+            }
         }
     }
 
@@ -142,7 +264,7 @@ class PollStoreMigrationTest {
                 drivers.when(() -> DriverManager.getConnection(anyString())).thenReturn(flaky);
 
                 try (PollStore store = new PollStore(new ObjectMapper(), db)) {
-                    Poll poll = store.createPoll("channel", "creator", List.of("2026-04-19"), null);
+                    Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
 
                     assertThat(store.findById(poll.getId())).isPresent();
                 }

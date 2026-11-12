@@ -15,6 +15,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -24,12 +25,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static dev.fotoply.discord.TestDates.dates;
+import static dev.fotoply.discord.TestDates.date;
 
 class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenNoVoters_rendersPlaceholderRow() throws Exception {
-        Poll poll = new Poll("poll-empty", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-empty", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         byte[] png = GridImageRenderer.render(poll, List.of());
 
@@ -40,10 +43,10 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenPollGridProvided_rendersPngBytes() throws Exception {
-        Poll poll = new Poll("poll1", "channel1", "user1", List.of("2026-04-19", "2026-04-20"), Set.of("role1"), 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
-        poll.getSelections().get("2026-04-20").add("u2");
-        poll.getSelections().get(Poll.NONE).add("u3");
+        Poll poll = new Poll("poll1", "channel1", "user1", dates("2026-04-19", "2026-04-20"), Set.of("role1"), 0L);
+        poll.addVote(date("2026-04-19"), "u1");
+        poll.addVote(date("2026-04-20"), "u2");
+        poll.addNoneVote("u3");
 
         byte[] png = GridImageRenderer.render(
                 poll,
@@ -74,8 +77,9 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenProfileMissingForVoter_fallsBackToUserIdLabel() {
-        Poll poll = new Poll("poll2", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").addAll(Set.of("u1", "u2"));
+        Poll poll = new Poll("poll2", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
+        poll.addVote(date("2026-04-19"), "u2");
 
         byte[] png = GridImageRenderer.render(
                 poll,
@@ -88,8 +92,9 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenProfilesNull_usesUserIdFallbacks() {
-        Poll poll = new Poll("poll2b", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").addAll(Set.of("u1", "u2"));
+        Poll poll = new Poll("poll2b", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
+        poll.addVote(date("2026-04-19"), "u2");
 
         byte[] png = GridImageRenderer.render(poll, null);
 
@@ -99,8 +104,8 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenProfileLabelNull_usesUserIdFallbackLabel() {
-        Poll poll = new Poll("poll2c", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
+        Poll poll = new Poll("poll2c", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
 
         byte[] png = GridImageRenderer.render(
                 poll,
@@ -111,22 +116,9 @@ class GridImageRendererTest {
     }
 
     @Test
-    void gridRender_render_whenDateKeyIsNonIso_usesHeaderTextFallbackWithoutError() {
-        Poll poll = new Poll("poll3", "channel1", "user1", List.of("not-a-date"), null, 0L);
-        poll.getSelections().get("not-a-date").add("u1");
-
-        byte[] png = GridImageRenderer.render(
-                poll,
-                List.of(new GridImageRenderer.RowProfile("u1", "Alpha", null))
-        );
-
-        assertThat(png).isNotEmpty();
-    }
-
-    @Test
     void gridRender_render_whenAvatarBytesInvalid_usesDefaultAvatarCircle() {
-        Poll poll = new Poll("poll4", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
+        Poll poll = new Poll("poll4", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
 
         byte[] png = GridImageRenderer.render(
                 poll,
@@ -138,12 +130,12 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenNoneColumnHasVotes_expandsGridWidth() throws Exception {
-        Poll withoutNone = new Poll("poll-width-a", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        withoutNone.getSelections().get("2026-04-19").add("u1");
+        Poll withoutNone = new Poll("poll-width-a", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        withoutNone.addVote(date("2026-04-19"), "u1");
 
-        Poll withNone = new Poll("poll-width-b", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        withNone.getSelections().get("2026-04-19").add("u1");
-        withNone.getSelections().get(Poll.NONE).add("u1");
+        Poll withNone = new Poll("poll-width-b", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        withNone.addVote(date("2026-04-19"), "u1");
+        withNone.addNoneVote("u1");
 
         byte[] pngWithoutNone = GridImageRenderer.render(
                 withoutNone,
@@ -184,7 +176,7 @@ class GridImageRendererTest {
     @Test
     void gridRender_render_whenAVoterHasNoMatchingColumn_stillDrawsTheirRow() throws Exception {
         Poll poll = new Poll("poll-orphan-vote", "channel1", "user1", List.of(), null, 0L);
-        poll.getSelections().put("legacy-extra-date", Set.of("u1"));
+        poll.addVote(date("2026-05-05"), "u1");
 
         byte[] png = GridImageRenderer.render(
                 poll,
@@ -196,40 +188,10 @@ class GridImageRendererTest {
         assertThat(image.getWidth()).isPositive();
     }
 
-    /**
-     * Nothing in {@link Poll} rejects a null date, so a null column key has to render as a
-     * placeholder rather than take the whole grid down with a NullPointerException.
-     */
-    @Test
-    void gridRender_render_whenColumnKeyIsNull_usesThePlaceholderHeader() {
-        Poll poll = new Poll("poll-null-key", "channel1", "user1", Arrays.asList((String) null), null, 0L);
-        poll.getSelections().get(null).add("u1");
-
-        byte[] png = GridImageRenderer.render(
-                poll,
-                List.of(new GridImageRenderer.RowProfile("u1", "Alpha", null))
-        );
-
-        assertThat(png).isNotEmpty();
-    }
-
-    @Test
-    void gridRender_render_whenDateKeyIsBlank_usesSingleLineHeader() {
-        Poll poll = new Poll("poll-blank-key", "channel1", "user1", List.of("   "), null, 0L);
-        poll.getSelections().get("   ").add("u1");
-
-        byte[] png = GridImageRenderer.render(
-                poll,
-                List.of(new GridImageRenderer.RowProfile("u1", "Alpha", null))
-        );
-
-        assertThat(png).isNotEmpty();
-    }
-
     @Test
     void gridRender_render_whenAvatarBytesEmpty_usesDefaultAvatarCircle() {
-        Poll poll = new Poll("poll-empty-avatar", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
+        Poll poll = new Poll("poll-empty-avatar", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
 
         byte[] png = GridImageRenderer.render(
                 poll,
@@ -241,8 +203,8 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenAvatarBytesDecodable_drawsTheAvatarImage() throws Exception {
-        Poll poll = new Poll("poll-real-avatar", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
+        Poll poll = new Poll("poll-real-avatar", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
 
         byte[] withAvatar = GridImageRenderer.render(
                 poll,
@@ -263,8 +225,8 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenAvatarDecodingThrows_fallsBackToDefaultAvatarCircle() throws Exception {
-        Poll poll = new Poll("poll-avatar-ioerror", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
+        Poll poll = new Poll("poll-avatar-ioerror", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
 
         try (MockedStatic<ImageIO> imageIo = Mockito.mockStatic(ImageIO.class)) {
             imageIo.when(() -> ImageIO.read(any(InputStream.class))).thenThrow(new IOException("corrupt avatar"));
@@ -286,7 +248,7 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenNoPngEncoderAvailable_failsLoudly() {
-        Poll poll = new Poll("poll-no-encoder", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-no-encoder", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         try (MockedStatic<ImageIO> imageIo = Mockito.mockStatic(ImageIO.class)) {
             imageIo.when(() -> ImageIO.write(any(RenderedImage.class), anyString(), any(OutputStream.class)))
@@ -301,7 +263,7 @@ class GridImageRendererTest {
     /** A writer that claims success but emits nothing would otherwise ship an empty attachment. */
     @Test
     void gridRender_render_whenEncoderWritesNoBytes_failsLoudly() {
-        Poll poll = new Poll("poll-empty-encoding", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-empty-encoding", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         try (MockedStatic<ImageIO> imageIo = Mockito.mockStatic(ImageIO.class)) {
             imageIo.when(() -> ImageIO.write(any(RenderedImage.class), anyString(), any(OutputStream.class)))
@@ -315,7 +277,7 @@ class GridImageRendererTest {
 
     @Test
     void gridRender_render_whenEncodingThrowsIoException_wrapsTheFailure() {
-        Poll poll = new Poll("poll-encoder-ioerror", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-encoder-ioerror", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         try (MockedStatic<ImageIO> imageIo = Mockito.mockStatic(ImageIO.class)) {
             imageIo.when(() -> ImageIO.write(any(RenderedImage.class), anyString(), any(OutputStream.class)))
@@ -355,7 +317,7 @@ class GridImageRendererTest {
 
     @Test
     void gridLayout_render_whenOneVoterAndOneDate_hasTheExactExpectedDimensions() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
 
         assertThat(image.getWidth()).isEqualTo(PADDING * 2 + LABEL_COLUMN_MIN + CELL_SIZE);
         assertThat(image.getHeight()).isEqualTo(PADDING * 2 + HEADER_HEIGHT + ROW_HEIGHT);
@@ -363,8 +325,8 @@ class GridImageRendererTest {
 
     @Test
     void gridLayout_render_whenAColumnIsAdded_widensByExactlyOneCellPlusGap() throws Exception {
-        BufferedImage oneColumn = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
-        BufferedImage twoColumns = renderImage(pollWith(List.of("2026-04-19", "2026-04-20"), Set.of("u1")), "Alpha");
+        BufferedImage oneColumn = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage twoColumns = renderImage(pollWith(dates("2026-04-19", "2026-04-20"), Set.of("u1")), "Alpha");
 
         assertThat(twoColumns.getWidth() - oneColumn.getWidth()).isEqualTo(CELL_SIZE + CELL_GAP);
         assertThat(twoColumns.getHeight()).isEqualTo(oneColumn.getHeight());
@@ -372,8 +334,8 @@ class GridImageRendererTest {
 
     @Test
     void gridLayout_render_whenARowIsAdded_growsByExactlyOneRowHeight() throws Exception {
-        BufferedImage oneRow = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
-        BufferedImage twoRows = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1", "u2")), "Alpha");
+        BufferedImage oneRow = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage twoRows = renderImage(pollWith(dates("2026-04-19"), Set.of("u1", "u2")), "Alpha");
 
         assertThat(twoRows.getHeight() - oneRow.getHeight()).isEqualTo(ROW_HEIGHT);
         assertThat(twoRows.getWidth()).isEqualTo(oneRow.getWidth());
@@ -382,7 +344,7 @@ class GridImageRendererTest {
     /** The label column has a floor and a ceiling; a short name sits on the floor, a long one is clamped. */
     @Test
     void gridLayout_render_whenLabelsAreLong_clampsTheLabelColumnToItsMaximum() throws Exception {
-        Poll poll = pollWith(List.of("2026-04-19"), Set.of("u1"));
+        Poll poll = pollWith(dates("2026-04-19"), Set.of("u1"));
         BufferedImage shortLabel = renderImage(poll, "Alpha");
         BufferedImage longLabel = renderImage(poll, "A stupendously long display name that will not fit");
 
@@ -393,7 +355,7 @@ class GridImageRendererTest {
     /** Pins the cell origin itself: the painted square must start and stop exactly on its computed bounds. */
     @Test
     void gridLayout_render_whenACellIsPainted_occupiesExactlyItsComputedRectangle() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
         int cellY = TABLE_Y + (ROW_HEIGHT - CELL_SIZE) / 2;
 
         assertThat(colorAt(image, GRID_X, cellY)).isEqualTo(ALL_AVAILABLE);
@@ -411,9 +373,10 @@ class GridImageRendererTest {
      */
     @Test
     void gridLayout_render_whenAvailabilityVaries_paintsEachCellItsMeaningColour() {
-        Poll poll = new Poll("poll-colours", "channel1", "user1", List.of("2026-04-19", "2026-04-20"), null, 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
-        poll.getSelections().get("2026-04-20").addAll(Set.of("u1", "u2"));
+        Poll poll = new Poll("poll-colours", "channel1", "user1", dates("2026-04-19", "2026-04-20"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
+        poll.addVote(date("2026-04-20"), "u1");
+        poll.addVote(date("2026-04-20"), "u2");
 
         BufferedImage image = renderImageOf(poll,
                 new GridImageRenderer.RowProfile("u1", "Alpha", null),
@@ -429,9 +392,9 @@ class GridImageRendererTest {
     /** "Cannot attend" is never an availability match, however unanimous it is. */
     @Test
     void gridLayout_render_whenEveryoneMarkedNone_leavesTheNoneColumnOutOfTheAllAvailableHighlight() {
-        Poll poll = new Poll("poll-none-colour", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
-        poll.getSelections().get(Poll.NONE).add("u1");
+        Poll poll = new Poll("poll-none-colour", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
+        poll.addNoneVote("u1");
 
         BufferedImage image = renderImageOf(poll, new GridImageRenderer.RowProfile("u1", "Alpha", null));
 
@@ -441,7 +404,7 @@ class GridImageRendererTest {
 
     @Test
     void gridLayout_render_whenNoAvatarSupplied_drawsThePlaceholderCircleAtItsComputedCentre() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
 
         int avatarX = PADDING + 8;                                  // scale(6)
         int avatarY = TABLE_Y + (ROW_HEIGHT - AVATAR_SIZE) / 2;
@@ -458,7 +421,7 @@ class GridImageRendererTest {
      */
     @Test
     void gridHeader_render_whenColumnIsADate_centresTwoLinesOfTextInsideTheHeaderCell() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
         int[] bounds = inkBounds(image, GRID_X, PADDING, GRID_X + CELL_SIZE, TABLE_Y);
 
         assertThat(bounds).as("header cell should contain drawn text").isNotNull();
@@ -470,9 +433,9 @@ class GridImageRendererTest {
 
     /** The two-line date header must be visibly taller than the single-line fallback. */
     @Test
-    void gridHeader_render_whenColumnIsNotADate_drawsASingleShorterLine() throws Exception {
-        BufferedImage dateHeader = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
-        BufferedImage textHeader = renderImage(pollWith(List.of("TBD"), Set.of("u1")), "Alpha");
+    void gridHeader_render_whenColumnIsTheNoneColumn_drawsASingleShorterLine() throws Exception {
+        BufferedImage dateHeader = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage textHeader = renderImage(noneOnlyPoll(), "Alpha");
 
         int dateHeight = inkHeight(dateHeader);
         int textHeight = inkHeight(textHeader);
@@ -482,7 +445,7 @@ class GridImageRendererTest {
     /** Antialiasing is what keeps the labels legible; without the hints every edge pixel is fully on or off. */
     @Test
     void gridRender_render_whenTextIsDrawn_leavesAntialiasedEdgePixels() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
 
         boolean partiallyTransparentPixel = false;
         for (int y = PADDING; y < TABLE_Y && !partiallyTransparentPixel; y++) {
@@ -515,7 +478,7 @@ class GridImageRendererTest {
 
     @Test
     void gridLabels_render_whenVoterHasAName_drawsItInTheLabelColumnAtItsComputedOrigin() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
         int[] bounds = inkBounds(image, LABEL_SCAN_X, TABLE_Y, GRID_X, TABLE_Y + ROW_HEIGHT);
 
         assertThat(bounds).as("voter label should be drawn").isNotNull();
@@ -526,7 +489,7 @@ class GridImageRendererTest {
 
     @Test
     void gridLabels_render_whenNobodyHasVoted_drawsThePlaceholderRowInItsOwnColour() throws Exception {
-        Poll poll = new Poll("poll-placeholder-text", "channel1", "user1", List.of("2026-04-19"), null, 0L);
+        Poll poll = new Poll("poll-placeholder-text", "channel1", "user1", dates("2026-04-19"), null, 0L);
 
         BufferedImage image = renderImageOf(poll);
         int placeholderX = PADDING + 16;  // scale(12)
@@ -543,8 +506,8 @@ class GridImageRendererTest {
      */
     @Test
     void gridLabels_render_whenProfilesOmitted_stillDrawsAVoterRowRatherThanThePlaceholder() throws Exception {
-        Poll poll = new Poll("poll-idlabels", "channel1", "user1", List.of("2026-04-19"), null, 0L);
-        poll.getSelections().get("2026-04-19").add("u1");
+        Poll poll = new Poll("poll-idlabels", "channel1", "user1", dates("2026-04-19"), null, 0L);
+        poll.addVote(date("2026-04-19"), "u1");
 
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(GridImageRenderer.render(poll, null)));
 
@@ -554,7 +517,7 @@ class GridImageRendererTest {
 
     @Test
     void gridHeader_render_whenDrawn_usesTheHeaderTextColour() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
 
         assertTextColour(inkColor(image, GRID_X, PADDING, GRID_X + CELL_SIZE, TABLE_Y), HEADER_TEXT);
     }
@@ -562,7 +525,7 @@ class GridImageRendererTest {
     /** With a single column every {@code c * (CELL_SIZE + CELL_GAP)} term is zero; the second column exercises it. */
     @Test
     void gridHeader_render_whenSecondColumnPresent_centresItsHeaderOverThatColumn() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19", "2026-04-20"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19", "2026-04-20"), Set.of("u1")), "Alpha");
         int secondColumnX = GRID_X + CELL_SIZE + CELL_GAP;
         int[] bounds = inkBounds(image, secondColumnX, PADDING, secondColumnX + CELL_SIZE, TABLE_Y);
 
@@ -573,7 +536,7 @@ class GridImageRendererTest {
     /** Cells are separated by a real gap; without it the columns would butt together or overlap. */
     @Test
     void gridLayout_render_whenTwoColumnsPainted_leavesTheGapBetweenThemEmpty() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19", "2026-04-20"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19", "2026-04-20"), Set.of("u1")), "Alpha");
         int cellCentreY = TABLE_Y + (ROW_HEIGHT - CELL_SIZE) / 2 + CELL_SIZE / 2;
 
         for (int x = GRID_X + CELL_SIZE; x < GRID_X + CELL_SIZE + CELL_GAP; x++) {
@@ -586,7 +549,7 @@ class GridImageRendererTest {
     /** Nothing may be painted past the final column - a phantom cell would bleed into the margin. */
     @Test
     void gridLayout_render_whenGridEnds_paintsNothingBeyondTheLastColumn() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
         int cellCentreY = TABLE_Y + (ROW_HEIGHT - CELL_SIZE) / 2 + CELL_SIZE / 2;
 
         for (int x = GRID_X + CELL_SIZE; x < image.getWidth(); x++) {
@@ -604,8 +567,8 @@ class GridImageRendererTest {
     /** Sunday then Friday: Monday to Thursday are left out, so the columns sit further apart. */
     @Test
     void gridGap_render_whenDatesAreSkipped_widensThatGapOnly() throws Exception {
-        BufferedImage consecutive = renderImage(pollWith(List.of("2026-11-14", "2026-11-15"), Set.of("u1")), "Alpha");
-        BufferedImage skipped = renderImage(pollWith(List.of("2026-11-15", "2026-11-20"), Set.of("u1")), "Alpha");
+        BufferedImage consecutive = renderImage(pollWith(dates("2026-11-14", "2026-11-15"), Set.of("u1")), "Alpha");
+        BufferedImage skipped = renderImage(pollWith(dates("2026-11-15", "2026-11-20"), Set.of("u1")), "Alpha");
 
         assertThat(consecutive.getWidth()).isEqualTo(PADDING * 2 + LABEL_COLUMN_MIN + CELL_SIZE * 2 + CELL_GAP);
         assertThat(skipped.getWidth()).isEqualTo(PADDING * 2 + LABEL_COLUMN_MIN + CELL_SIZE * 2 + SKIPPED_DATES_GAP);
@@ -613,8 +576,8 @@ class GridImageRendererTest {
 
     @Test
     void gridGap_render_whenDatesAreSkipped_shiftsTheLaterColumnPastTheWiderGap() throws Exception {
-        Poll poll = pollWith(List.of("2026-11-15", "2026-11-20"), Set.of("u1"));
-        poll.getSelections().get("2026-11-20").add("u1");
+        Poll poll = pollWith(dates("2026-11-15", "2026-11-20"), Set.of("u1"));
+        poll.addVote(date("2026-11-20"), "u1");
         BufferedImage image = renderImage(poll, "Alpha");
         int secondColumnX = GRID_X + CELL_SIZE + SKIPPED_DATES_GAP;
         int cellY = TABLE_Y + (ROW_HEIGHT - CELL_SIZE) / 2;
@@ -626,7 +589,7 @@ class GridImageRendererTest {
     /** A quiet "..." sits in the header between the two columns, and the grid rows stay empty there. */
     @Test
     void gridGap_render_whenDatesAreSkipped_drawsThreeDimDotsInTheHeaderGapOnly() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-11-15", "2026-11-20"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-11-15", "2026-11-20"), Set.of("u1")), "Alpha");
         int gapX0 = GRID_X + CELL_SIZE;
         int gapX1 = gapX0 + SKIPPED_DATES_GAP;
 
@@ -654,14 +617,14 @@ class GridImageRendererTest {
 
     @Test
     void gridGap_render_whenDatesAreConsecutive_drawsNothingBetweenTheHeaders() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-11-14", "2026-11-15"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-11-14", "2026-11-15"), Set.of("u1")), "Alpha");
 
         assertThat(inkBounds(image, GRID_X + CELL_SIZE, PADDING, GRID_X + CELL_SIZE + CELL_GAP, image.getHeight())).isNull();
     }
 
     @Test
     void gridAvatar_render_whenPlaceholderDrawn_ringsItWithTheDarkerOutline() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
         int avatarX = PADDING + 8;
         int avatarY = TABLE_Y + (ROW_HEIGHT - AVATAR_SIZE) / 2;
         int centreY = avatarY + AVATAR_SIZE / 2;
@@ -683,7 +646,7 @@ class GridImageRendererTest {
     /** The avatar is clipped to a circle; unclipped it would paint the full square. */
     @Test
     void gridAvatar_render_whenRealAvatarSupplied_clipsItToTheCircle() throws Exception {
-        Poll poll = pollWith(List.of("2026-04-19"), Set.of("u1"));
+        Poll poll = pollWith(dates("2026-04-19"), Set.of("u1"));
         byte[] png = GridImageRenderer.render(poll,
                 List.of(new GridImageRenderer.RowProfile("u1", "Alpha", solidPng(new Color(255, 0, 0)))));
         BufferedImage image = ImageIO.read(new ByteArrayInputStream(png));
@@ -700,7 +663,7 @@ class GridImageRendererTest {
     /** Shape antialiasing, distinct from text antialiasing: the circle's edge must be soft. */
     @Test
     void gridAvatar_render_whenCircleDrawn_hasAntialiasedEdgePixels() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
         int avatarX = PADDING + 8;
         int avatarY = TABLE_Y + (ROW_HEIGHT - AVATAR_SIZE) / 2;
 
@@ -725,7 +688,7 @@ class GridImageRendererTest {
      */
     @Test
     void gridLayout_render_whenLabelJustExceedsTheFloor_widensTheLabelColumn() throws Exception {
-        Poll poll = pollWith(List.of("2026-04-19"), Set.of("u1"));
+        Poll poll = pollWith(dates("2026-04-19"), Set.of("u1"));
         BufferedImage shortLabel = renderImage(poll, "Al");
         BufferedImage mediumLabel = renderImage(poll, "Marguerite");
 
@@ -737,7 +700,7 @@ class GridImageRendererTest {
     /** Nothing may be painted below the final row either. */
     @Test
     void gridLayout_render_whenGridEnds_paintsNothingBelowTheLastRow() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
 
         for (int y = TABLE_Y + ROW_HEIGHT; y < image.getHeight(); y++) {
             for (int x = GRID_X; x < GRID_X + CELL_SIZE; x++) {
@@ -754,7 +717,7 @@ class GridImageRendererTest {
      */
     @Test
     void gridHeader_render_whenColumnIsADate_drawsBothLinesInTheSameFont() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
 
         List<int[]> bands = inkBands(image, GRID_X, PADDING, GRID_X + CELL_SIZE, TABLE_Y);
         assertThat(bands).hasSize(2);
@@ -763,24 +726,9 @@ class GridImageRendererTest {
         assertThat(topHeight).isCloseTo(bottomHeight, within(1));
     }
 
-    /** The single-line fallback uses that same derived font, so it matches a date line's height. */
     @Test
-    void gridHeader_render_whenColumnIsNotADate_usesTheSameFontAsADateHeader() throws Exception {
-        BufferedImage dateHeader = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
-        BufferedImage textHeader = renderImage(pollWith(List.of("TBD"), Set.of("u1")), "Alpha");
-
-        List<int[]> dateBands = inkBands(dateHeader, GRID_X, PADDING, GRID_X + CELL_SIZE, TABLE_Y);
-        List<int[]> textBands = inkBands(textHeader, GRID_X, PADDING, GRID_X + CELL_SIZE, TABLE_Y);
-
-        assertThat(textBands).hasSize(1);
-        int dateLineHeight = dateBands.getFirst()[1] - dateBands.getFirst()[0];
-        int textLineHeight = textBands.getFirst()[1] - textBands.getFirst()[0];
-        assertThat(textLineHeight).isCloseTo(dateLineHeight, within(1));
-    }
-
-    @Test
-    void gridHeader_render_whenColumnIsNotADate_centresTheSingleLineInTheHeaderCell() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("TBD"), Set.of("u1")), "Alpha");
+    void gridHeader_render_whenColumnIsTheNoneColumn_centresTheSingleLineInTheHeaderCell() throws Exception {
+        BufferedImage image = renderImage(noneOnlyPoll(), "Alpha");
         int[] bounds = inkBounds(image, GRID_X, PADDING, GRID_X + CELL_SIZE, TABLE_Y);
 
         assertThat(bounds).as("fallback header should be drawn").isNotNull();
@@ -792,7 +740,7 @@ class GridImageRendererTest {
     /** The date header is two separate lines, so its ink must break into two bands, not one block. */
     @Test
     void gridHeader_render_whenColumnIsADate_leavesAGapBetweenTheTwoTextLines() throws Exception {
-        BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");
+        BufferedImage image = renderImage(pollWith(dates("2026-04-19"), Set.of("u1")), "Alpha");
 
         List<int[]> bands = inkBands(image, GRID_X, PADDING, GRID_X + CELL_SIZE, TABLE_Y);
 
@@ -850,9 +798,16 @@ class GridImageRendererTest {
         return null;
     }
 
-    private static Poll pollWith(List<String> dates, Set<String> voters) {
+    private static Poll pollWith(List<LocalDate> dates, Set<String> voters) {
         Poll poll = new Poll("poll-geo-" + dates.hashCode() + voters.hashCode(), "channel1", "user1", dates, null, 0L);
-        poll.getSelections().get(dates.getFirst()).addAll(voters);
+        voters.forEach(voter -> poll.addVote(dates.getFirst(), voter));
+        return poll;
+    }
+
+    /** A poll whose only column is the "none of these dates" one, which has a text header instead of a date. */
+    private static Poll noneOnlyPoll() {
+        Poll poll = new Poll("poll-geo-none", "channel1", "user1", List.of(), null, 0L);
+        poll.addNoneVote("u1");
         return poll;
     }
 

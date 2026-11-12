@@ -12,12 +12,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -29,6 +32,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static dev.fotoply.discord.TestDates.dates;
+import static dev.fotoply.discord.TestDates.date;
 
 class ReadyNotificationServiceTest {
 
@@ -131,7 +136,7 @@ class ReadyNotificationServiceTest {
         FakeReminderService reminderService = new FakeReminderService(Set.of("u2"));
         Poll poll = votedPoll("p5");
         poll.setReadyNotifiedAt(456L);
-        poll.setReadyNotifiedDates(List.of("2026-04-17"));
+        poll.setReadyNotifiedDates(dates("2026-04-17"));
         when(pollStore.findById("p5")).thenReturn(Optional.of(poll));
 
         service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
@@ -151,7 +156,7 @@ class ReadyNotificationServiceTest {
         FakeReminderService reminderService = new FakeReminderService(Set.of());
         Poll poll = votedPoll("p5b");
         poll.setReadyNotifiedAt(999L);
-        poll.setReadyNotifiedDates(List.of("2026-04-18"));
+        poll.setReadyNotifiedDates(dates("2026-04-18"));
         when(pollStore.findById("p5b")).thenReturn(Optional.of(poll));
 
         service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
@@ -167,7 +172,7 @@ class ReadyNotificationServiceTest {
         FakeReminderService reminderService = new FakeReminderService(Set.of());
         Poll poll = votedPoll("p5c");
         poll.setReadyNotifiedAt(999L);
-        poll.setReadyNotifiedDates(List.of("2026-04-18"));
+        poll.setReadyNotifiedDates(dates("2026-04-18"));
         when(pollStore.findById("p5c")).thenReturn(Optional.of(poll));
 
         service = new TestReadyNotificationService(pollStore, reminderService, true, 60_000L);
@@ -187,10 +192,10 @@ class ReadyNotificationServiceTest {
         FakeReminderService reminderService = new FakeReminderService(Set.of());
         Poll poll = votedPoll("p5d");
         poll.setReadyNotifiedAt(999L);
-        poll.setReadyNotifiedDates(List.of("2026-04-17"));
+        poll.setReadyNotifiedDates(dates("2026-04-17"));
         when(pollStore.findById("p5d")).thenReturn(Optional.of(poll));
 
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, new ConfigService(pollStore), client, Clock.systemUTC());
         localService.sendReadyIfStillValid("p5d").block();
 
         verify(client, never()).getChannelById(org.mockito.ArgumentMatchers.any());
@@ -230,7 +235,7 @@ class ReadyNotificationServiceTest {
         FakeReminderService reminderService = new FakeReminderService(Set.of());
         when(pollStore.findById("missing")).thenReturn(Optional.empty());
 
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, new ConfigService(pollStore), client, Clock.systemUTC());
         localService.sendReadyIfStillValid("missing").block();
         localService.stop();
     }
@@ -244,7 +249,7 @@ class ReadyNotificationServiceTest {
         when(pollStore.findById("p7")).thenReturn(Optional.of(poll));
         when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.empty());
 
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, new ConfigService(pollStore), client, Clock.systemUTC());
         localService.sendReadyIfStillValid("p7").block();
 
         verify(pollStore).markReadyNotified(eq("p7"), anyLong(), anyList());
@@ -264,7 +269,7 @@ class ReadyNotificationServiceTest {
         when(channel.createMessage(anyString())).thenReturn(createMono);
         when(createMono.then()).thenReturn(Mono.empty());
 
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, new ConfigService(pollStore), client, Clock.systemUTC());
         localService.sendReadyIfStillValid("p7x").block();
 
         verify(channel).createMessage("All set <@creator> everyone has responded.");
@@ -288,7 +293,7 @@ class ReadyNotificationServiceTest {
                 .when(pollStore)
                 .markReadyNotified(eq("p7y"), anyLong(), anyList());
 
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, new ConfigService(pollStore), client, Clock.systemUTC());
         localService.sendReadyIfStillValid("p7y").block();
 
         verify(pollStore).markReadyNotified(eq("p7y"), anyLong(), anyList());
@@ -308,7 +313,7 @@ class ReadyNotificationServiceTest {
         when(channel.createMessage(anyString())).thenReturn(createMono);
         when(createMono.then()).thenReturn(Mono.error(new RuntimeException("send failed")));
 
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, new ConfigService(pollStore), client, Clock.systemUTC());
         localService.sendReadyIfStillValid("p7z").block();
 
         verify(pollStore, never()).markReadyNotified(eq("p7z"), anyLong(), anyList());
@@ -324,7 +329,7 @@ class ReadyNotificationServiceTest {
         poll.setClosed(true);
         when(pollStore.findById("p7b")).thenReturn(Optional.of(poll));
 
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, new ConfigService(pollStore), client, Clock.systemUTC());
         localService.sendReadyIfStillValid("p7b").block();
         localService.stop();
     }
@@ -337,7 +342,7 @@ class ReadyNotificationServiceTest {
         Poll poll = testPoll("p7c");
         when(pollStore.findById("p7c")).thenReturn(Optional.of(poll));
 
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
+        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, new ConfigService(pollStore), client, Clock.systemUTC());
         localService.sendReadyIfStillValid("p7c").block();
 
         org.mockito.Mockito.verify(pollStore, org.mockito.Mockito.never())
@@ -359,81 +364,6 @@ class ReadyNotificationServiceTest {
         assertThat(service.hasPending("p7d")).isFalse();
     }
 
-    @Test
-    void readyNotify_readyConfig_whenGuildLookupFails_returnsDefaults() {
-        PollStore pollStore = mock(PollStore.class);
-        GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-        FakeReminderService reminderService = new FakeReminderService(Set.of());
-        Poll poll = testPoll("p8");
-        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.empty());
-
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
-        ReadyNotificationService.ReadyConfig config = localService.readyConfig(poll).block();
-
-        assertThat(config).isNotNull();
-        assertThat(config.enabled()).isTrue();
-        assertThat(config.delayMs()).isEqualTo(300_000L);
-        localService.stop();
-    }
-
-    @Test
-    void readyNotify_readyConfig_whenConfiguredDelayInvalid_usesDefaultDelay() {
-        PollStore pollStore = mock(PollStore.class);
-        GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-        FakeReminderService reminderService = new FakeReminderService(Set.of());
-        Poll poll = testPoll("p9");
-        GuildMessageChannel channel = mock(GuildMessageChannel.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-        Guild guild = mock(Guild.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-        when(guild.getId().asString()).thenReturn("guild-9");
-        when(channel.getGuild()).thenReturn(Mono.just(guild));
-        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
-        when(pollStore.getChannelConfig("guild-9", "1001", ChannelConfigKeys.READY_ENABLED)).thenReturn(Optional.of("false"));
-        when(pollStore.getChannelConfig("guild-9", "1001", ChannelConfigKeys.READY_DELAY_MS)).thenReturn(Optional.of("not-a-number"));
-
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
-        ReadyNotificationService.ReadyConfig config = localService.readyConfig(poll).block();
-
-        assertThat(config).isNotNull();
-        assertThat(config.enabled()).isFalse();
-        assertThat(config.delayMs()).isEqualTo(300_000L);
-        localService.stop();
-    }
-
-    @Test
-    void readyNotify_readyConfig_whenConfiguredDelayBelowMinimum_clampsToOneSecond() {
-        PollStore pollStore = mock(PollStore.class);
-        GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-        FakeReminderService reminderService = new FakeReminderService(Set.of());
-        Poll poll = testPoll("p10");
-        GuildMessageChannel channel = mock(GuildMessageChannel.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-        Guild guild = mock(Guild.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-        when(guild.getId().asString()).thenReturn("guild-10");
-        when(channel.getGuild()).thenReturn(Mono.just(guild));
-        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
-        when(pollStore.getChannelConfig("guild-10", "1001", ChannelConfigKeys.READY_ENABLED)).thenReturn(Optional.of("true"));
-        when(pollStore.getChannelConfig("guild-10", "1001", ChannelConfigKeys.READY_DELAY_MS)).thenReturn(Optional.of("10"));
-
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
-        ReadyNotificationService.ReadyConfig config = localService.readyConfig(poll).block();
-
-        assertThat(config).isNotNull();
-        assertThat(config.delayMs()).isEqualTo(1_000L);
-        localService.stop();
-    }
-
-    @Test
-    void readyNotify_guildIdForChannel_whenChannelLookupErrors_returnsEmptyString() {
-        PollStore pollStore = mock(PollStore.class);
-        GatewayDiscordClient client = mock(GatewayDiscordClient.class, org.mockito.Mockito.RETURNS_DEEP_STUBS);
-        FakeReminderService reminderService = new FakeReminderService(Set.of());
-        when(client.getChannelById(Snowflake.of("4040")).ofType(GuildMessageChannel.class))
-                .thenReturn(Mono.error(new RuntimeException("lookup failed")));
-
-        ReadyNotificationService localService = new ReadyNotificationService(pollStore, reminderService, client);
-
-        assertThat(localService.guildIdForChannel("4040").block()).isEqualTo("");
-        localService.stop();
-    }
 
     @Test
     void readyNotify_onPollActivity_whenScheduledSendRuns_invokesSendPath() throws Exception {
@@ -610,14 +540,15 @@ class ReadyNotificationServiceTest {
     }
 
     private static Poll testPoll(String pollId) {
-        return new Poll(pollId, "1001", "creator", List.of("2026-04-17"), null, System.currentTimeMillis());
+        return new Poll(pollId, "1001", "creator", dates("2026-04-17"), null, System.currentTimeMillis());
     }
 
     /** Two voters who can both make 2026-04-17 only. */
     private static Poll votedPoll(String pollId) {
-        Poll poll = new Poll(pollId, "1001", "creator", List.of("2026-04-17", "2026-04-18"), null, System.currentTimeMillis());
-        poll.getSelections().get("2026-04-17").addAll(Set.of("u1", "u2"));
-        poll.getSelections().get("2026-04-18").add("u1");
+        Poll poll = new Poll(pollId, "1001", "creator", dates("2026-04-17", "2026-04-18"), null, System.currentTimeMillis());
+        poll.addVote(date("2026-04-17"), "u1");
+        poll.addVote(date("2026-04-17"), "u2");
+        poll.addVote(date("2026-04-18"), "u1");
         return poll;
     }
 
@@ -626,7 +557,7 @@ class ReadyNotificationServiceTest {
         private PollResponseStatus responseStatus;
 
         FakeReminderService(Set<String> nonResponders) {
-            super(null, null);
+            super(null, null, null, Clock.systemUTC());
             this.responseStatus = statusFromNonResponders(Objects.requireNonNull(nonResponders));
         }
 
@@ -659,36 +590,47 @@ class ReadyNotificationServiceTest {
         private final long delayMs;
 
         TestReadyNotificationService(PollStore pollStore, ReminderService reminderService, boolean enabled, long delayMs) {
-            super(pollStore, reminderService, null);
+            super(pollStore, reminderService, readySettings(() -> enabled, delayMs), null, Clock.systemUTC());
             this.enabled = enabled;
             this.delayMs = delayMs;
         }
+    }
 
-        @Override
-        Mono<ReadyConfig> readyConfig(Poll poll) {
-            return Mono.just(new ReadyConfig(enabled, delayMs));
-        }
+    /** Channel settings whose ready part is fixed by the test instead of read from the store. */
+    private static ConfigService readySettings(BooleanSupplier enabled, long delayMs) {
+        return new ConfigService(null) {
+            @Override
+            public ChannelSettings settings(String channelId) {
+                return new ChannelSettings(
+                        Optional.empty(),
+                        new ChannelSettings.Reminders(true, ChannelSettings.Reminders.DEFAULT_INTERVAL_HOURS, null),
+                        new ChannelSettings.Ready(enabled.getAsBoolean(), delayMs),
+                        false);
+            }
+        };
     }
 
     private static final class ConfigurableReadyNotificationService extends ReadyNotificationService {
-        private final long delayMs;
-        private volatile boolean enabled = true;
+        private final AtomicBoolean enabled;
 
         private ConfigurableReadyNotificationService(PollStore pollStore,
                                                      ReminderService reminderService,
                                                      GatewayDiscordClient client,
                                                      long delayMs) {
-            super(pollStore, reminderService, client);
-            this.delayMs = delayMs;
+            this(pollStore, reminderService, client, delayMs, new AtomicBoolean(true));
         }
 
-        private void setEnabled(boolean enabled) {
+        private ConfigurableReadyNotificationService(PollStore pollStore,
+                                                     ReminderService reminderService,
+                                                     GatewayDiscordClient client,
+                                                     long delayMs,
+                                                     AtomicBoolean enabled) {
+            super(pollStore, reminderService, readySettings(enabled::get, delayMs), client, Clock.systemUTC());
             this.enabled = enabled;
         }
 
-        @Override
-        Mono<ReadyConfig> readyConfig(Poll poll) {
-            return Mono.just(new ReadyConfig(enabled, delayMs));
+        private void setEnabled(boolean enabled) {
+            this.enabled.set(enabled);
         }
     }
 
@@ -709,14 +651,9 @@ class ReadyNotificationServiceTest {
                                                   GatewayDiscordClient client,
                                                   Mono<Void> sendResult,
                                                   long delayMs) {
-            super(pollStore, reminderService, client);
+            super(pollStore, reminderService, readySettings(() -> true, delayMs), client, Clock.systemUTC());
             this.sendResult = sendResult;
             this.delayMs = delayMs;
-        }
-
-        @Override
-        Mono<ReadyConfig> readyConfig(Poll poll) {
-            return Mono.just(new ReadyConfig(true, delayMs));
         }
 
         @Override
