@@ -294,6 +294,67 @@ class ConfigCommandHandlerTest {
      * returning it: the mocked reply records {@code withContent} either way, so a handler branch that
      * built the right reply but returned nothing usable would still satisfy a bare {@code verify}.
      */
+    @Test
+    void weekendsOnlySubcommand_whenActionMissing_showsSummary() {
+        ChatInputInteractionEvent event = weekendsOnlyEvent(Optional.empty(), Optional.empty());
+        when(configService.weekendsOnlySummary("1", "2")).thenReturn("weekends-summary");
+
+        run(event);
+
+        verify(event.reply().withEphemeral(true)).withContent("weekends-summary");
+    }
+
+    @Test
+    void weekendsOnlySubcommand_whenSetEnabled_storesAndConfirms() {
+        ChatInputInteractionEvent event = weekendsOnlyEvent(Optional.of(stringOption("set")), Optional.of(booleanOption(true)));
+
+        run(event);
+
+        verify(configService).setWeekendsOnlyDefault("1", "2", true);
+        verify(event.reply().withEphemeral(true)).withContent("Weekends-only default enabled.");
+    }
+
+    @Test
+    void weekendsOnlySubcommand_whenSetDisabled_storesAndConfirms() {
+        ChatInputInteractionEvent event = weekendsOnlyEvent(Optional.of(stringOption("set")), Optional.of(booleanOption(false)));
+
+        run(event);
+
+        verify(configService).setWeekendsOnlyDefault("1", "2", false);
+        verify(event.reply().withEphemeral(true)).withContent("Weekends-only default disabled.");
+    }
+
+    @Test
+    void weekendsOnlySubcommand_whenSetWithoutEnabled_asksForIt() {
+        ChatInputInteractionEvent event = weekendsOnlyEvent(Optional.of(stringOption("set")), Optional.empty());
+
+        run(event);
+
+        verify(configService, org.mockito.Mockito.never()).setWeekendsOnlyDefault(
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyBoolean());
+        verify(event.reply().withEphemeral(true)).withContent("Missing enabled option.");
+    }
+
+    @Test
+    void weekendsOnlySubcommand_whenActionUnknown_repliesWithUnknownAction() {
+        ChatInputInteractionEvent event = weekendsOnlyEvent(Optional.of(stringOption("unexpected")), Optional.empty());
+
+        run(event);
+
+        verify(event.reply().withEphemeral(true)).withContent("Unknown action");
+    }
+
+    private ChatInputInteractionEvent weekendsOnlyEvent(Optional<ApplicationCommandInteractionOption> action,
+                                                        Optional<ApplicationCommandInteractionOption> enabled) {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
+        when(sub.getName()).thenReturn("weekends-only");
+        when(sub.getOption("action")).thenReturn(action);
+        when(sub.getOption("enabled")).thenReturn(enabled);
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+        return baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(sub));
+    }
+
     private void run(ChatInputInteractionEvent event) {
         Mono<Void> result = handler.handle(event);
         assertThat(result).isNotNull();

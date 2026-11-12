@@ -76,6 +76,7 @@ public class SessionStore {
         private final Set<String> roleIds = new LinkedHashSet<>();
         private String firstDate;
         private int firstDateStartIndex;
+        private boolean weekendsOnly;
         private volatile long lastTouchedMs;
 
         public String getFirstDate() {
@@ -97,6 +98,15 @@ public class SessionStore {
                     roleIds.add(id);
                 }
             }
+        }
+
+        /** Whether the date pickers and the resulting poll only offer Fridays, Saturdays and Sundays. */
+        public boolean isWeekendsOnly() {
+            return weekendsOnly;
+        }
+
+        public void setWeekendsOnly(boolean weekendsOnly) {
+            this.weekendsOnly = weekendsOnly;
         }
 
         public int getFirstDateStartIndex() {

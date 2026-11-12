@@ -708,6 +708,45 @@ class PollRenderTest {
         return ids;
     }
 
+    @Test
+    void listRender_buildContent_whenWeekendsOnly_marksEachSkippedStretchWithASubtleGapLine() {
+        List<String> dates = List.of("2026-11-13", "2026-11-14", "2026-11-15", "2026-11-20", "2026-11-21", "2026-11-22");
+        Poll poll = new Poll("poll-weekends", "channel1", "user1", dates, null, 0L);
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).isEqualTo("""
+                Poll
+                - Fri 13/11: (none)
+                - Sat 14/11: (none)
+                - Sun 15/11: (none)
+                -# ...
+                - Fri 20/11: (none)
+                - Sat 21/11: (none)
+                - Sun 22/11: (none)
+                Votes: (none)""");
+    }
+
+    @Test
+    void listRender_buildContent_whenCompactAndDatesSkipped_keepsTheGapLine() {
+        List<String> dates = List.of("2026-11-15", "2026-11-20");
+        Poll poll = new Poll("poll-weekends-compact", "channel1", "user1", dates, null, 0L);
+        List<String> voters = snowflakes("30000000000000", 60);
+        poll.getSelections().get("2026-11-15").addAll(voters);
+        poll.getSelections().get("2026-11-20").addAll(voters);
+
+        String content = PollRender.buildContent(poll);
+
+        assertThat(content).contains("⭐ Sun 15/11: 60 votes\n" + PollRender.GAP_LINE + "⭐ Fri 20/11: 60 votes\n");
+    }
+
+    @Test
+    void listRender_buildContent_whenDatesAreConsecutive_addsNoGapLine() {
+        Poll poll = new Poll("poll-consecutive", "channel1", "user1", List.of("2026-11-14", "2026-11-15"), null, 0L);
+
+        assertThat(PollRender.buildContent(poll)).doesNotContain("-#");
+    }
+
     private static List<String> twentyDates() {
         List<String> dates = new ArrayList<>();
         for (int day = 1; day <= 20; day++) {

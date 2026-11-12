@@ -113,10 +113,38 @@
       ]
     },
     {
+      "name": "weekends-only",
+      "description": "Default for whether new polls only offer weekend dates",
+      "type": 1,
+      "options": [
+        {
+          "name": "action",
+          "description": "Action",
+          "type": 3,
+          "required": true,
+          "choices": [
+            {
+              "name": "show",
+              "value": "show"
+            },
+            {
+              "name": "set",
+              "value": "set"
+            }
+          ]
+        },
+        {
+          "name": "enabled",
+          "description": "Only offer Fridays, Saturdays and Sundays by default",
+          "type": 5,
+          "required": false
+        }
+      ]
+    },
+    {
       "name": "refresh-commands",
       "description": "Force re-sync of registered slash commands",
       "type": 1
     }
   ]
 }
-

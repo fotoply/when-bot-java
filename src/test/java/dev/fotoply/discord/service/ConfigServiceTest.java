@@ -217,5 +217,30 @@ class ConfigServiceTest {
         verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.DEFAULT_ROLE, "role-9");
         verify(pollStore).clearChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.DEFAULT_ROLE);
     }
+
+    @Test
+    void weekendsOnlyDefault_whenUnset_isOff() {
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.WEEKENDS_ONLY)).thenReturn(Optional.empty());
+
+        assertThat(configService.isWeekendsOnlyDefault(GUILD_ID, CHANNEL_ID)).isFalse();
+        assertThat(configService.weekendsOnlySummary(GUILD_ID, CHANNEL_ID)).isEqualTo("Weekends-only config:\n- enabled: false");
+    }
+
+    @Test
+    void weekendsOnlyDefault_whenStoredTrue_isOn() {
+        when(pollStore.getChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.WEEKENDS_ONLY)).thenReturn(Optional.of("true"));
+
+        assertThat(configService.isWeekendsOnlyDefault(GUILD_ID, CHANNEL_ID)).isTrue();
+        assertThat(configService.weekendsOnlySummary(GUILD_ID, CHANNEL_ID)).isEqualTo("Weekends-only config:\n- enabled: true");
+    }
+
+    @Test
+    void setWeekendsOnlyDefault_storesTheFlag() {
+        configService.setWeekendsOnlyDefault(GUILD_ID, CHANNEL_ID, true);
+        configService.setWeekendsOnlyDefault(GUILD_ID, CHANNEL_ID, false);
+
+        verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.WEEKENDS_ONLY, "true");
+        verify(pollStore).setChannelConfig(GUILD_ID, CHANNEL_ID, ChannelConfigKeys.WEEKENDS_ONLY, "false");
+    }
 }
 

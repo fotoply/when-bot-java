@@ -31,13 +31,14 @@ public class PollService {
         this.readyNotificationService = readyNotificationService;
     }
 
-    public SessionStore.Session startWhenSession(String userId, String channelId, @Nullable String roleId) {
+    public SessionStore.Session startWhenSession(String userId, String channelId, @Nullable String roleId, boolean weekendsOnly) {
         SessionStore.Session session = sessionStore.getOrCreate(userId, channelId);
         Set<String> selectedRoleIds = new HashSet<>();
         if (roleId != null && !roleId.isBlank()) {
             selectedRoleIds.add(roleId);
         }
         session.setRoleIds(selectedRoleIds);
+        session.setWeekendsOnly(weekendsOnly);
         // A fresh /when starts from nothing; a first date left over from an abandoned setup would
         // otherwise pair with whatever last date gets picked next.
         session.setFirstDate(null);
@@ -71,6 +72,17 @@ public class PollService {
 
     public List<String> buildDateRangeInclusive(String first, String last) {
         return DateUtil.buildInclusiveRange(first, last);
+    }
+
+    /**
+     * An explicit choice on the command wins; otherwise the channel default applies. Outside a guild
+     * there are no channel settings, so the setting is off.
+     */
+    public boolean resolveWeekendsOnly(@Nullable String guildId, String channelId, @Nullable Boolean requested) {
+        if (requested != null) {
+            return requested;
+        }
+        return guildId != null && configService.isWeekendsOnlyDefault(guildId, channelId);
     }
 
     public Optional<String> findDefaultRoleForChannel(String guildId, String channelId) {

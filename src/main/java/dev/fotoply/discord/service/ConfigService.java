@@ -97,6 +97,21 @@ public class ConfigService {
         return null;
     }
 
+    /** The channel's default for new polls' "weekends only" setting; off unless an admin turned it on. */
+    public boolean isWeekendsOnlyDefault(String guildId, String channelId) {
+        return pollStore.getChannelConfig(guildId, channelId, ChannelConfigKeys.WEEKENDS_ONLY)
+                .map(Boolean::parseBoolean)
+                .orElse(false);
+    }
+
+    public String weekendsOnlySummary(String guildId, String channelId) {
+        return "Weekends-only config:\n- enabled: " + isWeekendsOnlyDefault(guildId, channelId);
+    }
+
+    public void setWeekendsOnlyDefault(String guildId, String channelId, boolean enabled) {
+        pollStore.setChannelConfig(guildId, channelId, ChannelConfigKeys.WEEKENDS_ONLY, Boolean.toString(enabled));
+    }
+
     public Optional<String> getDefaultRole(String guildId, String channelId) {
         return pollStore.getChannelConfig(guildId, channelId, ChannelConfigKeys.DEFAULT_ROLE);
     }

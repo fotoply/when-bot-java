@@ -1,5 +1,8 @@
 package dev.fotoply.discord.util;
 
+import org.jspecify.annotations.Nullable;
+
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -17,7 +20,7 @@ public final class DateUtil {
     private DateUtil() {
     }
 
-    public static boolean isValidIsoDate(String value) {
+    public static boolean isValidIsoDate(@Nullable String value) {
         if (value == null || value.isBlank()) {
             return false;
         }
@@ -51,6 +54,28 @@ public final class DateUtil {
             out.add(todayUtc.plusDays(i).format(ISO));
         }
         return out;
+    }
+
+    /** Friday, Saturday and Sunday count as the weekend. */
+    public static boolean isWeekend(String iso) {
+        DayOfWeek day = LocalDate.parse(iso, ISO).getDayOfWeek();
+        return day == DayOfWeek.FRIDAY || day == DayOfWeek.SATURDAY || day == DayOfWeek.SUNDAY;
+    }
+
+    /** The ISO dates in {@code dates} that fall on a {@link #isWeekend weekend}, order kept. */
+    public static List<String> weekendsOnly(List<String> dates) {
+        return dates.stream().filter(DateUtil::isWeekend).toList();
+    }
+
+    /**
+     * True when {@code previous} and {@code next} are both dates and at least one calendar day lies
+     * between them, i.e. the poll skips dates there. Anything that is not a date never forms a gap.
+     */
+    public static boolean isGapBetween(@Nullable String previous, @Nullable String next) {
+        if (!isValidIsoDate(previous) || !isValidIsoDate(next)) {
+            return false;
+        }
+        return LocalDate.parse(previous, ISO).plusDays(1).isBefore(LocalDate.parse(next, ISO));
     }
 
     public static String label(String iso) {

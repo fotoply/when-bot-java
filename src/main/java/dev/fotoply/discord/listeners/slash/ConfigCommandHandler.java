@@ -73,6 +73,7 @@ public class ConfigCommandHandler implements SlashCommandHandler {
             case "default-role" -> handleDefaultRoleConfig(event, guildId, channelId, sub.get());
             case "reminders" -> handleRemindersConfig(event, guildId, channelId, sub.get());
             case "ready" -> handleReadyConfig(event, guildId, channelId, sub.get());
+            case "weekends-only" -> handleWeekendsOnlyConfig(event, guildId, channelId, sub.get());
             case "refresh-commands" -> handleRefreshCommands(event);
             default -> event.reply()
                     .withEphemeral(true)
@@ -182,6 +183,34 @@ public class ConfigCommandHandler implements SlashCommandHandler {
         return event.reply()
                 .withEphemeral(true)
                 .withContent("Ready config updated.");
+    }
+
+    private Mono<Void> handleWeekendsOnlyConfig(ChatInputInteractionEvent event, String guildId, String channelId,
+                                                ApplicationCommandInteractionOption subcommand) {
+        String action = subcommand.getOption("action")
+                .flatMap(ApplicationCommandInteractionOption::getValue)
+                .map(ApplicationCommandInteractionOptionValue::asString)
+                .orElse("show");
+
+        return switch (action) {
+            case "show" -> event.reply().withEphemeral(true)
+                    .withContent(configService.weekendsOnlySummary(guildId, channelId));
+            case "set" -> subcommand.getOption("enabled")
+                    .flatMap(ApplicationCommandInteractionOption::getValue)
+                    .map(ApplicationCommandInteractionOptionValue::asBoolean)
+                    .map(enabled -> {
+                        configService.setWeekendsOnlyDefault(guildId, channelId, enabled);
+                        return event.reply()
+                                .withEphemeral(true)
+                                .withContent("Weekends-only default " + (enabled ? "enabled." : "disabled."));
+                    })
+                    .orElseGet(() -> event.reply()
+                            .withEphemeral(true)
+                            .withContent("Missing enabled option."));
+            default -> event.reply()
+                    .withEphemeral(true)
+                    .withContent("Unknown action");
+        };
     }
 
     private Mono<Void> handleDefaultRoleConfig(ChatInputInteractionEvent event, String guildId, String channelId,

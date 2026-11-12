@@ -21,6 +21,11 @@ public final class PollRender {
     private static final int DISCORD_MESSAGE_LIMIT = 2000;
     private static final String TRUNCATED_MARKER = "... (truncated)\n";
     private static final String ELLIPSIS = "...";
+    /**
+     * Marks dates the poll skips (e.g. weekdays in a weekends-only poll). Discord's {@code -#} subtext
+     * renders it small and greyed out, so it hints at the gap without competing with the dates.
+     */
+    static final String GAP_LINE = "-# ...\n";
 
     private PollRender() {
     }
@@ -128,7 +133,10 @@ public final class PollRender {
 
     private static List<String> buildDateLinesFull(Poll poll, Set<String> allCurrentVoters) {
         List<String> lines = new ArrayList<>();
+        String previous = null;
         for (String date : poll.getRealDates()) {
+            addGapLineIfSkipped(lines, previous, date);
+            previous = date;
             Set<String> voters = poll.getSelections().getOrDefault(date, Set.of());
             boolean all = !allCurrentVoters.isEmpty() && voters.containsAll(allCurrentVoters);
             String mentions = Objects.requireNonNullElse(mentions(voters), "(none)");
@@ -139,7 +147,10 @@ public final class PollRender {
 
     private static List<String> buildDateLinesCompact(Poll poll, Set<String> allCurrentVoters) {
         List<String> lines = new ArrayList<>();
+        String previous = null;
         for (String date : poll.getRealDates()) {
+            addGapLineIfSkipped(lines, previous, date);
+            previous = date;
             Set<String> voters = poll.getSelections().getOrDefault(date, Set.of());
             // Dropping the mentions must not drop the "everyone is available" marker: the compact
             // view is exactly the case where it is hardest to spot the winning date by eye.
@@ -147,6 +158,12 @@ public final class PollRender {
             lines.add((all ? "⭐ " : "- ") + displayDate(date) + ": " + voters.size() + " votes\n");
         }
         return lines;
+    }
+
+    private static void addGapLineIfSkipped(List<String> lines, @Nullable String previous, String date) {
+        if (DateUtil.isGapBetween(previous, date)) {
+            lines.add(GAP_LINE);
+        }
     }
 
     private static String buildNoneLineWithMentions(Set<String> noneUsers) {

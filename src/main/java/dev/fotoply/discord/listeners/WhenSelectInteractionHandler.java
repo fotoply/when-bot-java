@@ -5,6 +5,7 @@ import dev.fotoply.discord.service.PollService;
 import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.store.SessionStore;
+import dev.fotoply.discord.util.DateUtil;
 import dev.fotoply.discord.util.PollRender;
 import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.SelectMenuInteractionEvent;
@@ -58,7 +59,7 @@ public class WhenSelectInteractionHandler {
         }
 
         String selected = event.getValues().getFirst();
-        List<String> candidates = pollService.listUpcomingUtcDates(90);
+        List<String> candidates = forSession(session, pollService.listUpcomingUtcDates(90));
 
         if (InteractionIds.NAV_FIRST_PREV.equals(selected) || InteractionIds.NAV_FIRST_NEXT.equals(selected)) {
             int shift = InteractionIds.NAV_FIRST_NEXT.equals(selected) ? 23 : -23;
@@ -91,7 +92,7 @@ public class WhenSelectInteractionHandler {
 
         session.setFirstDate(selected);
         List<SelectMenu.Option> options = new ArrayList<>();
-        List<String> all = pollService.listUpcomingUtcDates(120);
+        List<String> all = forSession(session, pollService.listUpcomingUtcDates(120));
         int start = Math.max(0, all.indexOf(selected));
         for (int i = 0; i < 20 && start + i < all.size(); i++) {
             String date = all.get(start + i);
@@ -113,6 +114,11 @@ public class WhenSelectInteractionHandler {
         return event.edit()
                 .withContent("Select a date range")
                 .withComponents(List.of(ActionRow.of(first), ActionRow.of(last)));
+    }
+
+    /** Narrows {@code dates} to the weekend days when the setup is weekends only. */
+    private static List<String> forSession(SessionStore.Session session, List<String> dates) {
+        return session.isWeekendsOnly() ? DateUtil.weekendsOnly(dates) : dates;
     }
 
     private Mono<Void> onWhenLastSelect(SelectMenuInteractionEvent event) {
@@ -139,11 +145,13 @@ public class WhenSelectInteractionHandler {
                     .withContent("Last date must be on or after first date.");
         }
 
-        List<String> range = pollService.buildDateRangeInclusive(first, last);
+        List<String> range = forSession(session, pollService.buildDateRangeInclusive(first, last));
         if (range.isEmpty() || range.size() > 20) {
             return event.reply()
                     .withEphemeral(true)
-                    .withContent("Range must be 1-20 days inclusive.");
+                    .withContent(session.isWeekendsOnly()
+                            ? "Range must include 1-20 weekend days."
+                            : "Range must be 1-20 days inclusive.");
         }
 
         return event.deferEdit()

@@ -596,6 +596,69 @@ class GridImageRendererTest {
         }
     }
 
+    // ------------------------------------------------------------------ skipped dates
+
+    private static final int SKIPPED_DATES_GAP = 27;   // scale(20)
+    private static final Color GAP_DOT = new Color(110, 116, 124);
+
+    /** Sunday then Friday: Monday to Thursday are left out, so the columns sit further apart. */
+    @Test
+    void gridGap_render_whenDatesAreSkipped_widensThatGapOnly() throws Exception {
+        BufferedImage consecutive = renderImage(pollWith(List.of("2026-11-14", "2026-11-15"), Set.of("u1")), "Alpha");
+        BufferedImage skipped = renderImage(pollWith(List.of("2026-11-15", "2026-11-20"), Set.of("u1")), "Alpha");
+
+        assertThat(consecutive.getWidth()).isEqualTo(PADDING * 2 + LABEL_COLUMN_MIN + CELL_SIZE * 2 + CELL_GAP);
+        assertThat(skipped.getWidth()).isEqualTo(PADDING * 2 + LABEL_COLUMN_MIN + CELL_SIZE * 2 + SKIPPED_DATES_GAP);
+    }
+
+    @Test
+    void gridGap_render_whenDatesAreSkipped_shiftsTheLaterColumnPastTheWiderGap() throws Exception {
+        Poll poll = pollWith(List.of("2026-11-15", "2026-11-20"), Set.of("u1"));
+        poll.getSelections().get("2026-11-20").add("u1");
+        BufferedImage image = renderImage(poll, "Alpha");
+        int secondColumnX = GRID_X + CELL_SIZE + SKIPPED_DATES_GAP;
+        int cellY = TABLE_Y + (ROW_HEIGHT - CELL_SIZE) / 2;
+
+        assertThat(colorAt(image, secondColumnX, cellY)).isEqualTo(ALL_AVAILABLE);
+        assertThat(alphaAt(image, secondColumnX - 1, cellY + CELL_SIZE / 2)).isZero();
+    }
+
+    /** A quiet "..." sits in the header between the two columns, and the grid rows stay empty there. */
+    @Test
+    void gridGap_render_whenDatesAreSkipped_drawsThreeDimDotsInTheHeaderGapOnly() throws Exception {
+        BufferedImage image = renderImage(pollWith(List.of("2026-11-15", "2026-11-20"), Set.of("u1")), "Alpha");
+        int gapX0 = GRID_X + CELL_SIZE;
+        int gapX1 = gapX0 + SKIPPED_DATES_GAP;
+
+        int[] bounds = inkBounds(image, gapX0, PADDING, gapX1, TABLE_Y);
+        assertThat(bounds).as("the header gap should hold the dots").isNotNull();
+        assertThat((bounds[0] + bounds[2]) / 2).isCloseTo((gapX0 + gapX1) / 2, within(2));
+        assertThat((bounds[1] + bounds[3]) / 2).isCloseTo(PADDING + HEADER_HEIGHT / 2, within(2));
+        assertThat(bounds[3] - bounds[1]).as("dots are small").isLessThanOrEqualTo(5);
+        assertTextColour(inkColor(image, gapX0, PADDING, gapX1, TABLE_Y), GAP_DOT);
+
+        int middleRow = (bounds[1] + bounds[3]) / 2;
+        int dots = 0;
+        boolean inDot = false;
+        for (int x = gapX0; x < gapX1; x++) {
+            boolean inked = alphaAt(image, x, middleRow) > 0;
+            if (inked && !inDot) {
+                dots++;
+            }
+            inDot = inked;
+        }
+        assertThat(dots).as("three separate dots").isEqualTo(3);
+
+        assertThat(inkBounds(image, gapX0, TABLE_Y, gapX1, image.getHeight())).as("rows stay empty in the gap").isNull();
+    }
+
+    @Test
+    void gridGap_render_whenDatesAreConsecutive_drawsNothingBetweenTheHeaders() throws Exception {
+        BufferedImage image = renderImage(pollWith(List.of("2026-11-14", "2026-11-15"), Set.of("u1")), "Alpha");
+
+        assertThat(inkBounds(image, GRID_X + CELL_SIZE, PADDING, GRID_X + CELL_SIZE + CELL_GAP, image.getHeight())).isNull();
+    }
+
     @Test
     void gridAvatar_render_whenPlaceholderDrawn_ringsItWithTheDarkerOutline() throws Exception {
         BufferedImage image = renderImage(pollWith(List.of("2026-04-19"), Set.of("u1")), "Alpha");

@@ -43,7 +43,7 @@ class PollServiceTest {
         existing.setFirstDateStartIndex(23);
         existing.setRoleIds(Set.of("stale-role"));
 
-        SessionStore.Session started = service.startWhenSession("user-1", "channel-1", "role-1");
+        SessionStore.Session started = service.startWhenSession("user-1", "channel-1", "role-1", false);
 
         assertThat(started).isSameAs(existing);
         assertThat(started.getFirstDateStartIndex()).isZero();
@@ -58,15 +58,15 @@ class PollServiceTest {
     void startWhenSession_whenPreviousSetupChoseAFirstDate_forgetsIt() {
         service.getOrCreateWhenSession("user-1", "channel-1").setFirstDate("2026-01-01");
 
-        SessionStore.Session fresh = service.startWhenSession("user-1", "channel-1", null);
+        SessionStore.Session fresh = service.startWhenSession("user-1", "channel-1", null, false);
 
         assertThat(fresh.getFirstDate()).isNull();
     }
 
     @Test
     void whenSession_whenSameUserSetsUpInTwoChannels_keepsTheSetupsApart() {
-        service.startWhenSession("user-1", "channel-a", "role-a");
-        service.startWhenSession("user-1", "channel-b", null);
+        service.startWhenSession("user-1", "channel-a", "role-a", false);
+        service.startWhenSession("user-1", "channel-b", null, false);
         service.getOrCreateWhenSession("user-1", "channel-a").setFirstDate("2026-01-01");
 
         assertThat(service.findWhenSession("user-1", "channel-a").getRoleIds()).containsExactly("role-a");
@@ -81,8 +81,8 @@ class PollServiceTest {
 
     @Test
     void startWhenSession_whenRoleIdBlankOrNull_leavesRoleSelectionEmpty() {
-        assertThat(service.startWhenSession("user-blank", "channel", "  ").getRoleIds()).isEmpty();
-        assertThat(service.startWhenSession("user-null", "channel", null).getRoleIds()).isEmpty();
+        assertThat(service.startWhenSession("user-blank", "channel", "  ", false).getRoleIds()).isEmpty();
+        assertThat(service.startWhenSession("user-null", "channel", null, false).getRoleIds()).isEmpty();
     }
 
     @Test
@@ -221,6 +221,35 @@ class PollServiceTest {
         List<SelectMenu.Option> options = service.buildFirstDateOptionsPage(List.of("2026-04-19"), 0, null);
 
         assertThat(options.getFirst().getLabel()).isEqualTo("Sun 2026-04-19");
+    }
+
+    @Test
+    void startWhenSession_storesTheWeekendsOnlyChoiceAndAFreshSetupReplacesIt() {
+        assertThat(service.startWhenSession("user-w", "channel", null, true).isWeekendsOnly()).isTrue();
+        assertThat(service.startWhenSession("user-w", "channel", null, false).isWeekendsOnly()).isFalse();
+    }
+
+    @Test
+    void resolveWeekendsOnly_whenRequestedExplicitly_ignoresTheChannelDefault() {
+        when(configService.isWeekendsOnlyDefault("g", "c")).thenReturn(true);
+
+        assertThat(service.resolveWeekendsOnly("g", "c", false)).isFalse();
+        assertThat(service.resolveWeekendsOnly(null, "c", true)).isTrue();
+    }
+
+    @Test
+    void resolveWeekendsOnly_whenNotRequested_usesTheChannelDefault() {
+        when(configService.isWeekendsOnlyDefault("g", "on")).thenReturn(true);
+        when(configService.isWeekendsOnlyDefault("g", "off")).thenReturn(false);
+
+        assertThat(service.resolveWeekendsOnly("g", "on", null)).isTrue();
+        assertThat(service.resolveWeekendsOnly("g", "off", null)).isFalse();
+    }
+
+    @Test
+    void resolveWeekendsOnly_whenOutsideAGuild_isOff() {
+        assertThat(service.resolveWeekendsOnly(null, "c", null)).isFalse();
+        org.mockito.Mockito.verifyNoInteractions(configService);
     }
 
     private static List<String> isoDates(int count) {

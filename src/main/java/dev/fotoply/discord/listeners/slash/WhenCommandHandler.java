@@ -2,6 +2,8 @@ package dev.fotoply.discord.listeners.slash;
 
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.util.DateUtil;
+import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
 import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.SelectMenu;
@@ -29,9 +31,16 @@ public class WhenCommandHandler implements SlashCommandHandler {
         String userId = event.getInteraction().getUser().getId().asString();
         String channelId = event.getInteraction().getChannelId().asString();
         String roleId = event.getOptionAsSnowflake("role").map(snowflake -> snowflake.asString()).orElse(null);
-        pollService.startWhenSession(userId, channelId, roleId);
+        Boolean requestedWeekendsOnly = event.getOptionAsBoolean("weekends_only").orElse(null);
+        String guildId = event.getInteraction().getGuildId().map(Snowflake::asString).orElse(null);
+        boolean weekendsOnly = pollService.resolveWeekendsOnly(guildId, channelId, requestedWeekendsOnly);
+        pollService.startWhenSession(userId, channelId, roleId, weekendsOnly);
 
-        List<SelectMenu.Option> firstPage = pollService.buildFirstDateOptionsPage(pollService.listUpcomingUtcDates(90), 0, null);
+        List<String> candidates = pollService.listUpcomingUtcDates(90);
+        if (weekendsOnly) {
+            candidates = DateUtil.weekendsOnly(candidates);
+        }
+        List<SelectMenu.Option> firstPage = pollService.buildFirstDateOptionsPage(candidates, 0, null);
 
         SelectMenu first = SelectMenu.of(InteractionIds.WHEN_FIRST, firstPage)
                 .withPlaceholder("Choose first date")

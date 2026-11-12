@@ -240,6 +240,98 @@ class WhenSelectInteractionHandlerTest {
     }
 
     @Test
+    void firstSelect_whenWeekendsOnly_offersOnlyWeekendDatesInBothPickers() {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+        SessionStore.Session session = new SessionStore.Session();
+        session.setWeekendsOnly(true);
+
+        // Friday 2026-11-13 through Sunday 2026-11-22.
+        List<String> upcoming = new java.util.ArrayList<>();
+        for (int day = 13; day <= 22; day++) {
+            upcoming.add(String.format("2026-11-%02d", day));
+        }
+        List<String> weekends = List.of("2026-11-13", "2026-11-14", "2026-11-15", "2026-11-20", "2026-11-21", "2026-11-22");
+
+        when(pollService.getOrCreateWhenSession(eq("u-weekend"), any())).thenReturn(session);
+        when(pollService.isIsoDate("2026-11-13")).thenReturn(true);
+        when(pollService.listUpcomingUtcDates(90)).thenReturn(upcoming);
+        when(pollService.listUpcomingUtcDates(120)).thenReturn(upcoming);
+        when(pollService.formatDateLabel(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_FIRST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-weekend");
+        when(event.getValues()).thenReturn(List.of("2026-11-13"));
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, null).handleSelect(event).block();
+
+        verify(pollService).buildFirstDateOptionsPage(weekends, 0, "2026-11-13");
+        for (String weekend : weekends) {
+            verify(pollService, atLeastOnce()).formatDateLabel(weekend);
+        }
+        for (int day = 16; day <= 19; day++) {
+            verify(pollService, never()).formatDateLabel(String.format("2026-11-%02d", day));
+        }
+    }
+
+    @Test
+    void lastSelect_whenWeekendsOnlyAndRangeHasNoWeekendDays_rejectsWithWeekendMessage() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+
+        SessionStore.Session session = new SessionStore.Session();
+        session.setWeekendsOnly(true);
+        session.setFirstDate("2026-11-16");
+        when(pollService.findWhenSession(eq("u-weekdays"), any())).thenReturn(session);
+        when(pollService.isIsoDate("2026-11-19")).thenReturn(true);
+        when(pollService.buildDateRangeInclusive("2026-11-16", "2026-11-19"))
+                .thenReturn(List.of("2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19"));
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-weekdays");
+        when(event.getValues()).thenReturn(List.of("2026-11-19"));
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, null).handleSelect(event).block();
+
+        verify(event.reply().withEphemeral(true)).withContent("Range must include 1-20 weekend days.");
+        verify(pollService, never()).createPollForDateRange(anyString(), anyString(), anyList(), any());
+    }
+
+    @Test
+    void lastSelect_whenWeekendsOnly_createsThePollWithOnlyTheWeekendDates() throws Exception {
+        PollService pollService = mock(PollService.class);
+        PollAttachmentService attachmentService = mock(PollAttachmentService.class);
+
+        SessionStore.Session session = new SessionStore.Session();
+        session.setWeekendsOnly(true);
+        session.setFirstDate("2026-11-13");
+        when(pollService.findWhenSession(eq("u-weekend-create"), any())).thenReturn(session);
+        when(pollService.isIsoDate("2026-11-22")).thenReturn(true);
+        when(pollService.buildDateRangeInclusive("2026-11-13", "2026-11-22"))
+                .thenReturn(dev.fotoply.discord.util.DateUtil.buildInclusiveRange("2026-11-13", "2026-11-22"));
+        when(pollService.createPollForDateRange(anyString(), anyString(), anyList(), any())).thenThrow(new RuntimeException("stop here"));
+
+        SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        MessageChannel channel = mock(MessageChannel.class);
+        InteractionCallbackSpecDeferEditMono deferEditMono = mock(InteractionCallbackSpecDeferEditMono.class);
+        when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
+        when(event.getInteraction().getUser().getId().asString()).thenReturn("u-weekend-create");
+        when(event.getValues()).thenReturn(List.of("2026-11-22"));
+        when(event.deferEdit()).thenReturn(deferEditMono);
+        when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(event.getInteraction().getChannel()).thenReturn(Mono.just(channel));
+        when(channel.getId()).thenReturn(Snowflake.of("2003"));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
+
+        new WhenSelectInteractionHandler(pollService, attachmentService, null).handleSelect(event).block();
+
+        verify(pollService).createPollForDateRange(eq("2003"), eq("u-weekend-create"),
+                eq(List.of("2026-11-13", "2026-11-14", "2026-11-15", "2026-11-20", "2026-11-21", "2026-11-22")), any());
+    }
+
+    @Test
     void lastSelect_whenCreatePollThrows_isSwallowed() throws Exception {
         PollService pollService = mock(PollService.class);
         PollAttachmentService attachmentService = mock(PollAttachmentService.class);

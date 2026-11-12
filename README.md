@@ -15,7 +15,7 @@ I have reviewed all the code myself as a professional developer.
 | Command   | What it does                                                   |
 |-----------|----------------------------------------------------------------|
 | `/when`   | Create a new availability poll for a range of dates            |
-| `/config` | Channel settings: default role, reminders, ready notifications |
+| `/config` | Channel settings: default role, reminders, ready notifications, weekends only |
 
 Most commands except `/when` are are limited to people with the `Administrate` permission.
 

@@ -7,6 +7,12 @@
       "description": "Optional role to target for this poll",
       "type": 8,
       "required": false
+    },
+    {
+      "name": "weekends_only",
+      "description": "Only offer Fridays, Saturdays and Sundays (defaults to the channel setting)",
+      "type": 5,
+      "required": false
     }
   ]
 }

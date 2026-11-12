@@ -56,5 +56,43 @@ class DateUtilTest {
         assertThat(DateUtil.nextUtcDates(0)).isEmpty();
         assertThat(DateUtil.nextUtcDates(-5)).isEmpty();
     }
+
+    @Test
+    void isWeekend_countsFridaySaturdayAndSundayOnly() {
+        // 2026-11-09 is a Monday.
+        assertThat(DateUtil.isWeekend("2026-11-09")).isFalse();
+        assertThat(DateUtil.isWeekend("2026-11-10")).isFalse();
+        assertThat(DateUtil.isWeekend("2026-11-11")).isFalse();
+        assertThat(DateUtil.isWeekend("2026-11-12")).isFalse();
+        assertThat(DateUtil.isWeekend("2026-11-13")).isTrue();
+        assertThat(DateUtil.isWeekend("2026-11-14")).isTrue();
+        assertThat(DateUtil.isWeekend("2026-11-15")).isTrue();
+    }
+
+    @Test
+    void weekendsOnly_whenRangeSpansTwoWeekends_keepsFridayThroughSundayOfEach() {
+        List<String> range = DateUtil.buildInclusiveRange("2026-11-13", "2026-11-22");
+
+        assertThat(DateUtil.weekendsOnly(range)).containsExactly(
+                "2026-11-13", "2026-11-14", "2026-11-15",
+                "2026-11-20", "2026-11-21", "2026-11-22");
+    }
+
+    @Test
+    void isGapBetween_onlyWhenDatesSkipAtLeastOneDay() {
+        assertThat(DateUtil.isGapBetween("2026-11-15", "2026-11-20")).isTrue();
+        assertThat(DateUtil.isGapBetween("2026-11-15", "2026-11-17")).isTrue();
+        assertThat(DateUtil.isGapBetween("2026-11-15", "2026-11-16")).isFalse();
+        assertThat(DateUtil.isGapBetween("2026-11-15", "2026-11-15")).isFalse();
+        assertThat(DateUtil.isGapBetween("2026-12-31", "2027-01-01")).isFalse();
+    }
+
+    @Test
+    void isGapBetween_whenEitherSideIsNotADate_isNeverAGap() {
+        assertThat(DateUtil.isGapBetween(null, "2026-11-20")).isFalse();
+        assertThat(DateUtil.isGapBetween("2026-11-15", null)).isFalse();
+        assertThat(DateUtil.isGapBetween("2026-11-15", "__none__")).isFalse();
+        assertThat(DateUtil.isGapBetween("__none__", "2026-11-20")).isFalse();
+    }
 }
 
