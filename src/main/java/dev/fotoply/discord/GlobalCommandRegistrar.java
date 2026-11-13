@@ -58,7 +58,7 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
         String guildId = resolveGuildId();
 
         if (guildId != null && !guildId.isBlank()) {
-            long guildSnowflake = Snowflake.of(guildId).asLong();
+            long guildSnowflake = parseGuildId(guildId);
             List<ApplicationCommandData> synced = applicationService.bulkOverwriteGuildApplicationCommand(appId, guildSnowflake, commands)
                     .doOnNext(cmd -> LOGGER.info("Registered guild command {}", cmd.name()))
                     .doOnError(e -> LOGGER.error("Failed guild command registration", e))
@@ -76,6 +76,16 @@ public class GlobalCommandRegistrar implements ApplicationRunner {
     }
 
     public record RefreshCommandsResult(String scope, int syncedCount) {
+    }
+
+    /** A placeholder or typo in GUILD_ID would otherwise abort startup with a bare NumberFormatException. */
+    private static long parseGuildId(String guildId) {
+        try {
+            return Snowflake.of(guildId.strip()).asLong();
+        } catch (NumberFormatException invalid) {
+            throw new IllegalStateException("GUILD_ID must be the numeric id of a server, but is \"" + guildId
+                    + "\". Correct it, or remove GUILD_ID to register the commands globally.", invalid);
+        }
     }
 
     String resolveGuildId() {

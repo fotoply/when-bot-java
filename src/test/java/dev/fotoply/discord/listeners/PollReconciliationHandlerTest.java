@@ -43,6 +43,39 @@ class PollReconciliationHandlerTest {
         verify(reminderService).deleteTrackedReminder(poll);
     }
 
+    /** Someone else closed the poll in the meantime: there is nothing left to clean up here. */
+    @Test
+    void reconcileOpenPolls_whenPollWithoutMessageWasAlreadyClosed_leavesItsReminderAlone() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-already-closed", null);
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+        when(pollService.closePollIfOpen("poll-already-closed")).thenReturn(false);
+
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(mock(ReadyEvent.class)).block();
+
+        verify(pollService).closePollIfOpen("poll-already-closed");
+        verify(reminderService, never()).deleteTrackedReminder(poll);
+    }
+
+    @Test
+    void reconcileOpenPolls_whenStalePollWasAlreadyClosed_leavesItsReminderAlone() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-stale-already-closed", "5558");
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+        when(pollService.closePollIfOpen("poll-stale-already-closed")).thenReturn(false);
+
+        ReadyEvent event = mock(ReadyEvent.class, RETURNS_DEEP_STUBS);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
+        when(event.getClient()).thenReturn(client);
+        when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
+                .thenReturn(Mono.error(new RuntimeException("Unknown Message")));
+
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(event).block();
+
+        verify(pollService).closePollIfOpen("poll-stale-already-closed");
+        verify(reminderService, never()).deleteTrackedReminder(poll);
+    }
+
     @Test
     void reconcileOpenPolls_whenUnknownMessageError_autoClosesStalePoll() throws Exception {
         PollService pollService = mock(PollService.class);

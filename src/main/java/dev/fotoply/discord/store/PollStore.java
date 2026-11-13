@@ -45,7 +45,8 @@ public class PollStore implements AutoCloseable {
     PollStore(ObjectMapper mapper, Path dbPath, Clock clock) throws Exception {
         this.mapper = mapper;
         this.clock = clock;
-        Files.createDirectories(dbPath.getParent());
+        // A bare file name has no parent of its own; it lives in the working directory.
+        Files.createDirectories(dbPath.toAbsolutePath().getParent());
 
         connection = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath());
         try (Statement statement = connection.createStatement()) {

@@ -1093,7 +1093,6 @@ class PollStoreTest {
     // ---------------------------------------------------------------- known issues
 
     @Test
-    @Disabled("Known issue: a database path without a directory part (WHEN_DB_PATH=when.db) fails with a NullPointerException")
     void dbInit_constructor_whenPathHasNoDirectory_opensInTheWorkingDirectory() throws Exception {
         Path bare = Path.of("poll-store-test-bare-filename.db");
         try {

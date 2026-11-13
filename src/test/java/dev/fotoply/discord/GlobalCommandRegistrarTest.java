@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import java.nio.file.Path;
 import java.nio.file.Files;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.Disabled;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import discord4j.common.JacksonResources;
@@ -292,9 +291,42 @@ class GlobalCommandRegistrarTest {
         }
     }
 
+    /** Regression: a placeholder left in GUILD_ID aborted startup with a bare NumberFormatException. */
+    @Test
+    void registerCommands_refresh_whenGuildIdIsNotANumber_failsNamingTheSettingAndRegistersNothing() {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+
+        GlobalCommandRegistrar registrar = new TestGlobalCommandRegistrar(client, "<your-server-id>");
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(registrar::refreshCommands)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("GUILD_ID")
+                .hasMessageContaining("<your-server-id>")
+                .hasMessageContaining("globally");
+        verify(appService, never()).bulkOverwriteGuildApplicationCommand(eq(123L), ArgumentMatchers.anyLong(), anyList());
+        verify(appService, never()).bulkOverwriteGlobalApplicationCommand(eq(123L), anyList());
+    }
+
+    @Test
+    void registerCommands_refresh_whenGuildIdHasSurroundingWhitespace_stillRegistersForThatGuild() throws Exception {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        when(appService.bulkOverwriteGuildApplicationCommand(eq(123L), eq(517400705095434242L), anyList())).thenReturn(Flux.empty());
+
+        GlobalCommandRegistrar.RefreshCommandsResult result =
+                new TestGlobalCommandRegistrar(client, " 517400705095434242 ").refreshCommands();
+
+        assertEquals("guild", result.scope());
+        verify(appService).bulkOverwriteGuildApplicationCommand(eq(123L), eq(517400705095434242L), anyList());
+    }
+
     /** The documented setup: copy .env.example to .env and fill in the token, nothing else. */
     @Test
-    @Disabled("Known issue: .env.example leaves the GUILD_ID placeholder active, which is not a valid id and aborts startup")
     void registerCommands_run_withEnvExampleAndOnlyTheTokenFilledIn_doesNotFail(@TempDir Path tempDir) throws Exception {
         String example = Files.readString(Path.of(".env.example"));
         Path dotEnv = tempDir.resolve(".env");
@@ -311,6 +343,9 @@ class GlobalCommandRegistrarTest {
         try {
             assertThatCode(() -> new GlobalCommandRegistrar(client).run(mock(ApplicationArguments.class)))
                     .doesNotThrowAnyException();
+            // With the example's GUILD_ID line left alone, the commands are registered globally.
+            verify(appService).bulkOverwriteGlobalApplicationCommand(eq(123L), anyList());
+            verify(appService, never()).bulkOverwriteGuildApplicationCommand(eq(123L), ArgumentMatchers.anyLong(), anyList());
         } finally {
             Env.resetDotEnvPathForTesting();
         }

@@ -1,10 +1,10 @@
 package dev.fotoply.discord;
 
-import java.io.BufferedReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import org.slf4j.Logger;
@@ -74,18 +74,37 @@ public final class Env {
             return Map.of();
         }
 
-        try (BufferedReader reader = Files.newBufferedReader(path)) {
-            Properties properties = new Properties();
-            properties.load(reader);
-            Map<String, String> values = new HashMap<>();
-            for (String key : properties.stringPropertyNames()) {
-                values.put(key, properties.getProperty(key));
-            }
-            return Collections.unmodifiableMap(values);
+        try {
+            return parseDotEnv(Files.readAllLines(path));
         } catch (Exception readError) {
             LOGGER.warn("Failed reading .env file at {}", path, readError);
             return Map.of();
         }
+    }
+
+    /**
+     * One {@code KEY=value} per line; blank lines and lines starting with {@code #} are skipped. The value is
+     * everything after the first {@code =}, taken literally: a backslash is a backslash, so Windows paths survive.
+     * Whitespace around key and value is dropped (a trailing space after a pasted token is invisible in an
+     * editor), and so is one pair of quotes around the value.
+     */
+    static Map<String, String> parseDotEnv(List<String> lines) {
+        Map<String, String> values = new HashMap<>();
+        for (String line : lines) {
+            String trimmed = line.strip();
+            int separator = trimmed.indexOf('=');
+            if (trimmed.startsWith("#") || separator < 1) {
+                continue;
+            }
+            values.put(trimmed.substring(0, separator).strip(), unquote(trimmed.substring(separator + 1).strip()));
+        }
+        return Collections.unmodifiableMap(values);
+    }
+
+    private static String unquote(String value) {
+        boolean quoted = value.length() >= 2
+                && (value.startsWith("\"") && value.endsWith("\"") || value.startsWith("'") && value.endsWith("'"));
+        return quoted ? value.substring(1, value.length() - 1) : value;
     }
 
     static synchronized void setDotEnvPathForTesting(Path path) {

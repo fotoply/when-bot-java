@@ -1,12 +1,12 @@
 package dev.fotoply.discord;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
@@ -55,7 +55,7 @@ class EnvTest {
     }
 
     @Test
-    void envRead_getOrDefault_whenDotEnvFileProvided_readsPropertiesFormat(@TempDir Path tempDir) throws Exception {
+    void envRead_getOrDefault_whenDotEnvFileProvided_readsItsKeyValueLines(@TempDir Path tempDir) throws Exception {
         Path dotEnv = tempDir.resolve("test.env");
         Files.writeString(dotEnv, "ENV_TEST_KEY=from_file\n");
 
@@ -106,7 +106,6 @@ class EnvTest {
     }
 
     @Test
-    @Disabled("Known issue: .env is parsed as a Java properties file, where a backslash is an escape character")
     void dotEnv_whenValueIsAWindowsPath_keepsItsBackslashes(@TempDir Path tempDir) throws Exception {
         Path dotEnv = tempDir.resolve(".env");
         Files.writeString(dotEnv, "ENV_TEST_KEY=C:\\bots\\when\\data\\when.db\n");
@@ -115,9 +114,68 @@ class EnvTest {
         assertThat(Env.getOrDefault("ENV_TEST_KEY", "unset")).isEqualTo("C:\\bots\\when\\data\\when.db");
     }
 
+    @Test
+    void dotEnv_commentsBlankLinesAndLinesWithoutAKey_areSkipped() {
+        Map<String, String> values = Env.parseDotEnv(List.of(
+                "# a comment",
+                "   # an indented comment",
+                "",
+                "   ",
+                "not a setting",
+                "=value without a key",
+                "#GUILD_ID=<your-server-id>",
+                "KEPT=yes"));
+
+        assertThat(values).containsExactly(Map.entry("KEPT", "yes"));
+    }
+
+    @Test
+    void dotEnv_whitespaceAroundKeyAndValue_isDropped_andTheValueStartsAfterTheFirstEqualsSign() {
+        Map<String, String> values = Env.parseDotEnv(List.of(
+                "  SPACED  =  a value with spaces inside  ",
+                "URL=https://example.org/?a=b&c=d",
+                "EMPTY="));
+
+        assertThat(values).containsOnly(
+                Map.entry("SPACED", "a value with spaces inside"),
+                Map.entry("URL", "https://example.org/?a=b&c=d"),
+                Map.entry("EMPTY", ""));
+    }
+
+    @Test
+    void dotEnv_onePairOfQuotesAroundAValue_isRemoved_andAnythingElseIsKeptAsWritten() {
+        Map<String, String> values = Env.parseDotEnv(List.of(
+                "DOUBLE=\"C:\\Program Files\\when\\when.db\"",
+                "SINGLE='  padded  '",
+                "NESTED=\"'both'\"",
+                "LONE_DOUBLE=\"",
+                "LONE_SINGLE='",
+                "OPEN_ONLY=\"abc",
+                "CLOSE_ONLY=abc'",
+                "MIXED=\"abc'",
+                "MIXED_BACK='abc\"",
+                "INSIDE=it's \"fine\" here"));
+
+        assertThat(values).containsOnly(
+                Map.entry("DOUBLE", "C:\\Program Files\\when\\when.db"),
+                Map.entry("SINGLE", "  padded  "),
+                Map.entry("NESTED", "'both'"),
+                Map.entry("LONE_DOUBLE", "\""),
+                Map.entry("LONE_SINGLE", "'"),
+                Map.entry("OPEN_ONLY", "\"abc"),
+                Map.entry("CLOSE_ONLY", "abc'"),
+                Map.entry("MIXED", "\"abc'"),
+                Map.entry("MIXED_BACK", "'abc\""),
+                Map.entry("INSIDE", "it's \"fine\" here"));
+    }
+
+    @Test
+    void dotEnv_whenAKeyIsGivenTwice_theLastOneWins() {
+        assertThat(Env.parseDotEnv(List.of("KEY=first", "KEY=second"))).containsExactly(Map.entry("KEY", "second"));
+    }
+
     /** A trailing space after a pasted token is invisible in an editor and breaks the login. */
     @Test
-    @Disabled("Known issue: trailing whitespace in .env becomes part of the value")
     void dotEnv_whenValueHasTrailingWhitespace_ignoresIt(@TempDir Path tempDir) throws Exception {
         Path dotEnv = tempDir.resolve(".env");
         Files.writeString(dotEnv, "ENV_TEST_KEY=abc.def.ghi  \n");
