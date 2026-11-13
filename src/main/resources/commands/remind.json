@@ -1,5 +1,6 @@
 {
   "name": "remind",
+  "contexts": [0],
   "description": "Reminder controls",
   "default_member_permissions": "8",
   "options": [

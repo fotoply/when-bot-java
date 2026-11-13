@@ -346,9 +346,9 @@ public class PollStore implements AutoCloseable {
         }
     }
 
-    public synchronized void setReminderMessageId(String pollId, String reminderMessageId) throws Exception {
+    public synchronized void setReminderMessageIds(String pollId, List<String> reminderMessageIds) throws Exception {
         try (PreparedStatement update = connection.prepareStatement("UPDATE polls SET reminder_message_id = ? WHERE id = ?")) {
-            update.setString(1, reminderMessageId);
+            update.setString(1, reminderMessageIds.isEmpty() ? null : mapper.writeValueAsString(reminderMessageIds));
             update.setString(2, pollId);
             update.executeUpdate();
         }
@@ -421,7 +421,7 @@ public class PollStore implements AutoCloseable {
                 datesByPollId.getOrDefault(id, List.of()), parseRoleIds(id, rs.getString("roles")), rs.getLong("created_at"));
         poll.setMessageId(rs.getString("message_id"));
         poll.setClosed(rs.getInt("closed") == 1);
-        poll.setReminderMessageId(rs.getString("reminder_message_id"));
+        poll.setReminderMessageIds(parseReminderMessageIds(id, rs.getString("reminder_message_id")));
         poll.setViewMode("GRID".equalsIgnoreCase(rs.getString("view_mode")) ? Poll.ViewMode.GRID : Poll.ViewMode.LIST);
         long ready = rs.getLong("ready_notified_at");
         if (!rs.wasNull()) {
@@ -429,6 +429,11 @@ public class PollStore implements AutoCloseable {
         }
         poll.setReadyNotifiedDates(parseReadyNotifiedDates(id, rs.getString("ready_notified_dates")));
         poll.setGuildId(rs.getString("guild_id"));
+        // A poll scoped to @everyone (role id = guild id) predates that being refused; no member lists that
+        // role, so it is read as having no role. A poll still without a guild gets this once it learns it.
+        if (poll.getGuildId() != null && poll.getRoleIds().equals(Set.of(poll.getGuildId()))) {
+            poll.setRoleIds(null);
+        }
         long reminded = rs.getLong("last_reminded_at");
         if (!rs.wasNull()) {
             poll.setLastRemindedAt(reminded);
@@ -519,6 +524,22 @@ public class PollStore implements AutoCloseable {
         } catch (Exception parseError) {
             LOGGER.warn("Failed parsing roles JSON while loading poll {}", pollId, parseError);
             return null;
+        }
+    }
+
+    /** Reads a JSON array of ids, or the single plain id that databases written before reminders spanned several messages hold. */
+    private List<String> parseReminderMessageIds(String pollId, String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        if (!raw.startsWith("[")) {
+            return List.of(raw);
+        }
+        try {
+            return mapper.readValue(raw, STRING_LIST);
+        } catch (Exception parseError) {
+            LOGGER.warn("Failed parsing reminder_message_id JSON while loading poll {}", pollId, parseError);
+            return List.of();
         }
     }
 

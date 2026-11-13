@@ -14,6 +14,7 @@ import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -66,7 +67,7 @@ class PollStoreTest {
             store.toggleVote(pollId, date("2026-04-19"), "u1");
             store.setMessageAndChannel(pollId, "channel-2", "message-1");
             store.setViewMode(pollId, Poll.ViewMode.GRID);
-            store.setReminderMessageId(pollId, "reminder-1");
+            store.setReminderMessageIds(pollId, List.of("reminder-1", "reminder-2"));
             store.markReadyNotified(pollId, 12345L, List.of());
             assertThat(store.closePoll(pollId)).isTrue();
             assertThat(store.reopenPoll(pollId)).isTrue();
@@ -78,7 +79,7 @@ class PollStoreTest {
             assertThat(hydrated.getChannelId()).isEqualTo("channel-2");
             assertThat(hydrated.getMessageId()).isEqualTo("message-1");
             assertThat(hydrated.getViewMode()).isEqualTo(Poll.ViewMode.GRID);
-            assertThat(hydrated.getReminderMessageId()).isEqualTo("reminder-1");
+            assertThat(hydrated.getReminderMessageIds()).containsExactly("reminder-1", "reminder-2");
             assertThat(hydrated.getReadyNotifiedAt()).isEqualTo(12345L);
             assertThat(hydrated.votersFor(date("2026-04-19"))).contains("u1");
             assertThat(hydrated.getRoleIds()).containsExactlyInAnyOrder("r1", "r2");
@@ -369,7 +370,7 @@ class PollStoreTest {
 
             store.setMessageAndChannel("missing", "ch", "msg");
             store.setViewMode("missing", Poll.ViewMode.GRID);
-            store.setReminderMessageId("missing", "rem");
+            store.setReminderMessageIds("missing", List.of("rem"));
             store.markReadyNotified("missing", 1L, List.of());
             store.deletePoll("missing");
         }
@@ -491,7 +492,7 @@ class PollStoreTest {
 
             Poll retrieved = store.findById(poll.getId()).orElseThrow();
             assertThat(retrieved.getMessageId()).isNull();
-            assertThat(retrieved.getReminderMessageId()).isNull();
+            assertThat(retrieved.getReminderMessageIds()).isEmpty();
             assertThat(retrieved.getReadyNotifiedAt()).isNull();
             assertThat(retrieved.getRoleIds()).isEmpty();
         }
@@ -500,20 +501,20 @@ class PollStoreTest {
     // ---------------------------------------------------------------- persistence edge cases
 
     @Test
-    void pollPersistence_setReminderMessageId_whenCleared_persistsNullAcrossReload() throws Exception {
+    void pollPersistence_setReminderMessageIds_whenCleared_persistsNothingAcrossReload() throws Exception {
         Path db = tempDir.resolve("reminder-null.db");
         String pollId;
 
         try (PollStore store = new PollStore(new ObjectMapper(), db)) {
             Poll poll = store.createPoll("channel", "creator", dates("2026-04-19"), null);
             pollId = poll.getId();
-            store.setReminderMessageId(pollId, "rem-1");
-            assertThat(store.findById(pollId).orElseThrow().getReminderMessageId()).isEqualTo("rem-1");
-            store.setReminderMessageId(pollId, null);
+            store.setReminderMessageIds(pollId, List.of("rem-1"));
+            assertThat(store.findById(pollId).orElseThrow().getReminderMessageIds()).containsExactly("rem-1");
+            store.setReminderMessageIds(pollId, List.of());
         }
 
         try (PollStore reloaded = new PollStore(new ObjectMapper(), db)) {
-            assertThat(reloaded.findById(pollId).orElseThrow().getReminderMessageId()).isNull();
+            assertThat(reloaded.findById(pollId).orElseThrow().getReminderMessageIds()).isEmpty();
         }
     }
 
@@ -1037,6 +1038,23 @@ class PollStoreTest {
 
             assertThat(store.findById(poll.getId()).orElseThrow().getGuildId()).isEqualTo("guild-9");
             assertThat(store.findById(untouched.getId()).orElseThrow().getGuildId()).isNull();
+        }
+    }
+
+    @Test
+    void pollLifecycle_pollScopedToTheRoleWithTheIdOfItsGuild_isReadWithoutRoleOnceTheGuildIsKnown() throws Exception {
+        try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("everyone.db"))) {
+            Poll everyone = store.createPoll("channel-1", "creator", dates("2026-04-19"), Set.of("guild-9"));
+            Poll realRole = store.createPoll("channel-1", "guild-9", "creator", dates("2026-04-19"), Set.of("role-1"));
+            Poll everyoneAmongOthers = store.createPoll("channel-1", "guild-9", "creator", dates("2026-04-19"), new LinkedHashSet<>(List.of("guild-9", "role-1")));
+
+            assertThat(store.findById(everyone.getId()).orElseThrow().getRoleIds())
+                    .as("without a guild on record the id cannot be told from a role").containsExactly("guild-9");
+            store.setGuildId(everyone.getId(), "guild-9");
+
+            assertThat(store.findById(everyone.getId()).orElseThrow().getRoleIds()).isEmpty();
+            assertThat(store.findById(realRole.getId()).orElseThrow().getRoleIds()).containsExactly("role-1");
+            assertThat(store.findById(everyoneAmongOthers.getId()).orElseThrow().getRoleIds()).containsExactly("guild-9", "role-1");
         }
     }
 

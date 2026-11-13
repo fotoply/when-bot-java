@@ -1,5 +1,6 @@
 {
   "name": "config",
+  "contexts": [0],
   "description": "Channel configuration",
   "default_member_permissions": "8",
   "options": [

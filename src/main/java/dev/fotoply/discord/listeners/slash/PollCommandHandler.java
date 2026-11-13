@@ -41,6 +41,10 @@ public class PollCommandHandler implements SlashCommandHandler {
 
     @Override
     public Mono<Void> handle(ChatInputInteractionEvent event) {
+        // Polls live in servers, so there is nothing to list or repost in a direct message.
+        if (event.getInteraction().getGuildId().isEmpty()) {
+            return Replies.ephemeral(event, "The /poll command only works in a server.");
+        }
         Optional<ApplicationCommandInteractionOption> sub = event.getOptions().stream().findFirst();
         if (sub.isEmpty()) {
             return Replies.ephemeral(event, "Missing subcommand");
@@ -86,6 +90,11 @@ public class PollCommandHandler implements SlashCommandHandler {
                 .flatMap(ApplicationCommandInteractionOption::getValue)
                 .map(value -> value.asString())
                 .orElse("");
+        // /poll list prints ids as "#id", so that is how people paste them.
+        pollId = pollId.strip();
+        if (pollId.startsWith("#")) {
+            pollId = pollId.substring(1).strip();
+        }
 
         String guildId = guildIdOf(event);
         // A poll from another guild is none of this guild's business, so it is simply unknown here.

@@ -94,6 +94,13 @@ public class ReadyNotificationService {
             return Mono.empty();
         }
 
+        // Disabling ready notifications must hold for one that is already waiting. A changed delay
+        // does not: what is armed keeps the delay it was armed with.
+        if (!configService.settings(poll.getChannelId()).ready().enabled()) {
+            cancelPending(pollId);
+            return Mono.empty();
+        }
+
         return reminderService.responseStatusForPoll(poll)
                 .flatMap(status -> {
                     if (!status.everyoneEligibleResponded()) {

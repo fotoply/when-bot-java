@@ -4,6 +4,7 @@ import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.PollService;
 import dev.fotoply.discord.service.PollUpdateBatchService;
+import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.util.DateUtil;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
@@ -24,12 +25,14 @@ public class PollInteractionHandler {
     private final PollService pollService;
     private final PermissionService permissionService;
     private final PollUpdateBatchService pollUpdateBatchService;
+    private final ReminderService reminderService;
 
     public PollInteractionHandler(PollService pollService, PermissionService permissionService,
-                                  PollUpdateBatchService pollUpdateBatchService) {
+                                  PollUpdateBatchService pollUpdateBatchService, ReminderService reminderService) {
         this.pollService = pollService;
         this.permissionService = permissionService;
         this.pollUpdateBatchService = pollUpdateBatchService;
+        this.reminderService = reminderService;
     }
 
     public @NonNull Mono<Void> handleButton(@NonNull ButtonInteractionEvent event) {
@@ -195,6 +198,7 @@ public class PollInteractionHandler {
         }
 
         return event.deferEdit()
+                .then(reminderService.deleteTrackedReminder(poll))
                 .then(pollUpdateBatchService.flushNow(pollId));
     }
 }

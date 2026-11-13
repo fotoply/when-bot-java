@@ -2,6 +2,7 @@ package dev.fotoply.discord.listeners;
 
 import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.util.DateUtil;
+import discord4j.common.util.Snowflake;
 import org.jspecify.annotations.Nullable;
 
 import java.time.LocalDate;
@@ -26,6 +27,10 @@ import java.util.regex.Pattern;
 public record WhenSetup(@Nullable String roleId, boolean weekendsOnly, int pageStart, @Nullable LocalDate firstDate) {
 
     public static final int MAX_PAGE_START = 999;
+
+    public static final String SERVER_ONLY = "The /when command only works in a server.";
+    public static final String EVERYONE_REFUSED = "@everyone cannot be used as the role. "
+            + "Leave the role out to ask everyone who can see this channel.";
 
     private static final String ROLE = "(\\d{1,20})?";
     private static final String WEEKENDS = "([01])";
@@ -76,6 +81,11 @@ public record WhenSetup(@Nullable String roleId, boolean weekendsOnly, int pageS
     /** Without a first date the id ends in an empty date; such an id is only ever on a disabled menu. */
     public String lastCustomId() {
         return InteractionIds.WHEN_LAST_PREFIX + roleOrEmpty() + ":" + weekendsFlag() + ":" + dateOrEmpty();
+    }
+
+    /** Discord gives the @everyone role the id of its guild; it is no role to ping, so a setup must not carry it. */
+    public static boolean isEveryone(@Nullable String roleId, Optional<Snowflake> guildId) {
+        return roleId != null && guildId.map(Snowflake::asString).filter(roleId::equals).isPresent();
     }
 
     public WhenSetup withPageStart(int newPageStart) {

@@ -15,7 +15,7 @@ public class Poll {
     private String messageId;
     private boolean closed;
     private ViewMode viewMode = ViewMode.LIST;
-    private String reminderMessageId;
+    private List<String> reminderMessageIds = List.of();
     private Set<String> roleIds;
     private Long readyNotifiedAt;
     private List<LocalDate> readyNotifiedDates;
@@ -75,12 +75,13 @@ public class Poll {
         this.viewMode = viewMode;
     }
 
-    public String getReminderMessageId() {
-        return reminderMessageId;
+    /** Every message of the poll's current reminder, in the order they were sent. */
+    public List<String> getReminderMessageIds() {
+        return reminderMessageIds;
     }
 
-    public void setReminderMessageId(String reminderMessageId) {
-        this.reminderMessageId = reminderMessageId;
+    public void setReminderMessageIds(List<String> reminderMessageIds) {
+        this.reminderMessageIds = List.copyOf(reminderMessageIds);
     }
 
     public Set<String> getRoleIds() {

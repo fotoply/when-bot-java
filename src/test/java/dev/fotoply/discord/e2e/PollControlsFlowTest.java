@@ -469,20 +469,117 @@ class PollControlsFlowTest extends ScenarioTest {
     }
 
     @Test
-    @Disabled("Known issue: closing a poll by hand leaves its \"please respond\" reminder in the channel")
     void pollControls_closePoll_removesItsOutstandingReminderMessage() throws Exception {
         bot.start();
         FakeChannel channel = guild.textChannel("98032");
         String creatorId = "98031";
         Poll poll = createPollThroughWhenFlow(discord.user(creatorId), channel, day(5), day(5));
         FakeMessage reminder = channel.botMessage("Please respond to the poll: <@98035>", List.of());
-        pollStore().setReminderMessageId(poll.getId(), reminder.id());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(reminder.id()));
 
         InteractionHandle close = clickPollButton(creatorId, poll, InteractionIds.CLOSE_PREFIX);
 
         assertThat(close.initialResponse()).contains(InteractionHandle.Response.DEFER_EDIT);
         assertThat(stored(poll).isClosed()).isTrue();
         Await.untilAsserted(() -> assertThat(reminder.isDeleted()).as("the reminder message was removed").isTrue());
+    }
+
+    @Test
+    void pollControls_closePoll_clearsTheTrackedReminderAndRedrawsTheMessage() throws Exception {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98041");
+        Poll poll = createPollThroughWhenFlow(discord.user("98042"), channel, day(5), day(5));
+        FakeMessage reminder = channel.botMessage("Please respond to the poll: <@98045>", List.of());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(reminder.id()));
+
+        clickPollButton("98042", poll, InteractionIds.CLOSE_PREFIX);
+
+        Await.untilAsserted(() -> {
+            assertThat(reminder.isDeleted()).isTrue();
+            assertThat(messageOf(poll).content()).contains("Poll (closed)");
+        });
+        assertThat(stored(poll).getReminderMessageIds()).isEmpty();
+        assertThat(channel.messages()).containsExactly(messageOf(poll));
+    }
+
+    @Test
+    void pollControls_closePoll_removesEveryMessageOfAReminderThatNeededSeveral() throws Exception {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98051");
+        for (int i = 0; i < 200; i++) {
+            channel.member(Long.toString(1_000_000_000_000_000_000L + i));
+        }
+        guild.member("98052").asAdmin();
+        Poll poll = createPollThroughWhenFlow(discord.user("98053"), channel, day(2), day(2));
+        discord.user("98052").in(channel).slash("remind").sub("now").emit();
+        List<FakeMessage> reminder = channel.botMessages().stream()
+                .filter(message -> message.content().startsWith("Reminder:")).toList();
+        assertThat(reminder).as("200 mentions do not fit into one message").hasSize(3);
+
+        clickPollButton("98053", poll, InteractionIds.CLOSE_PREFIX);
+
+        Await.untilAsserted(() -> {
+            assertThat(reminder).allSatisfy(message -> assertThat(message.isDeleted()).isTrue());
+            assertThat(messageOf(poll).content()).contains("Poll (closed)");
+        });
+        assertThat(stored(poll).getReminderMessageIds()).isEmpty();
+        assertThat(channel.messages()).containsExactly(messageOf(poll));
+    }
+
+    @Test
+    void pollControls_closePoll_whenTheReminderWasAlreadyDeletedByHand_stillClosesAndRedrawsThePoll() throws Exception {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98061");
+        Poll poll = createPollThroughWhenFlow(discord.user("98062"), channel, day(5), day(5));
+        FakeMessage reminder = channel.botMessage("Please respond to the poll: <@98065>", List.of());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(reminder.id()));
+        reminder.markDeleted();
+
+        InteractionHandle close = clickPollButton("98062", poll, InteractionIds.CLOSE_PREFIX);
+
+        assertThat(close.initialResponse()).contains(InteractionHandle.Response.DEFER_EDIT);
+        assertThat(stored(poll).isClosed()).isTrue();
+        Await.untilAsserted(() -> assertThat(messageOf(poll).content()).contains("Poll (closed)"));
+        assertThat(stored(poll).getReminderMessageIds()).isEmpty();
+    }
+
+    @Test
+    void pollControls_closePoll_whenOneOfSeveralReminderMessagesIsGone_removesTheOthersAndRedrawsThePoll() throws Exception {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98071");
+        Poll poll = createPollThroughWhenFlow(discord.user("98072"), channel, day(5), day(5));
+        FakeMessage first = channel.botMessage("Reminder: please respond to the poll above\n<@98075>", List.of());
+        FakeMessage gone = channel.botMessage("Reminder: please respond to the poll above\n<@98076>", List.of());
+        FakeMessage last = channel.botMessage("Reminder: please respond to the poll above\n<@98077>", List.of());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(first.id(), gone.id(), last.id()));
+        gone.markDeleted();
+
+        clickPollButton("98072", poll, InteractionIds.CLOSE_PREFIX);
+
+        Await.untilAsserted(() -> {
+            assertThat(first.isDeleted()).isTrue();
+            assertThat(last.isDeleted()).isTrue();
+            assertThat(messageOf(poll).content()).contains("Poll (closed)");
+        });
+        assertThat(stored(poll).isClosed()).isTrue();
+        assertThat(stored(poll).getReminderMessageIds()).isEmpty();
+    }
+
+    @Test
+    void pollControls_closePoll_whenTheReminderCannotBeDeleted_stillClosesAndRedrawsThePoll() throws Exception {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98081");
+        Poll poll = createPollThroughWhenFlow(discord.user("98082"), channel, day(5), day(5));
+        FakeMessage reminder = channel.botMessage("Please respond to the poll: <@98085>", List.of());
+        reminder.failDeletionWith(DiscordRestError.missingPermissions());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(reminder.id()));
+
+        InteractionHandle close = clickPollButton("98082", poll, InteractionIds.CLOSE_PREFIX);
+
+        assertThat(close.initialResponse()).contains(InteractionHandle.Response.DEFER_EDIT);
+        assertThat(stored(poll).isClosed()).isTrue();
+        Await.untilAsserted(() -> assertThat(messageOf(poll).content()).contains("Poll (closed)"));
+        assertThat(reminder.isDeleted()).isFalse();
     }
 
     // ---------------------------------------------------------------------------------------------

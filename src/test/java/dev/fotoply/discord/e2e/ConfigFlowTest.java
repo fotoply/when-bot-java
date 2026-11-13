@@ -70,6 +70,32 @@ class ConfigFlowTest extends ScenarioTest {
     }
 
     @Test
+    void configDefaultRole_setToTheEveryoneRole_isRefusedAndStoresNothing() {
+        guild.role(GUILD_ID, "@everyone");
+        FakeChannel channel = guild.textChannel("92014");
+
+        assertRepliedEphemerally(defaultRole(channel, "set", GUILD_ID),
+                "@everyone cannot be the default role. Clear the default role to ask everyone who can see the channel.");
+
+        assertThat(pollStore().getChannelConfig("92014", ChannelConfigKeys.DEFAULT_ROLE)).isEmpty();
+    }
+
+    @Test
+    void configDefaultRole_whenTheStoredDefaultIsTheEveryoneRole_showsItAsNotSet() {
+        FakeChannel channel = guild.textChannel("92015");
+        pollStore().setChannelConfig("92015", ChannelConfigKeys.DEFAULT_ROLE, GUILD_ID);
+
+        assertRepliedEphemerally(defaultRole(channel, "show", null), "Default role is not set.");
+    }
+
+    @Test
+    void config_inADirectMessage_isRefused() {
+        InteractionHandle config = admin.in(discord.dmChannel("92016")).slash("config").sub("default-role").option("action", "show").emit();
+
+        assertRepliedEphemerally(config, "Admin only command.");
+    }
+
+    @Test
     void configReminders_setAndShow_persistsEnabledIntervalAndStartTime() {
         FakeChannel channel = guild.textChannel("92012");
 

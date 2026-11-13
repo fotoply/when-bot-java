@@ -156,8 +156,8 @@ class ReminderServiceFlowTest {
             }
 
             @Override
-            protected Mono<String> sendMentionMessages(GuildMessageChannel target, Poll poll, Set<String> userIds) {
-                return Mono.just("sent-" + poll.getId());
+            protected Mono<List<String>> sendMentionMessages(GuildMessageChannel target, Poll poll, Set<String> userIds) {
+                return Mono.just(List.of("sent-" + poll.getId()));
             }
         };
 
@@ -358,7 +358,7 @@ class ReminderServiceFlowTest {
     @Test
     void sendReminders_force_whenNonRespondersEmpty_deletesTrackedReminderAndReturnsZero() throws Exception {
         Poll poll = new Poll("poll-2", "1002", "creator", dates("2026-04-19"), null, 0L);
-        poll.setReminderMessageId("7001");
+        poll.setReminderMessageIds(List.of("7001"));
 
         PollStore pollStore = mock(PollStore.class);
         GatewayDiscordClient client = mock(GatewayDiscordClient.class, RETURNS_DEEP_STUBS);
@@ -385,7 +385,7 @@ class ReminderServiceFlowTest {
         };
 
         assertThat(service.sendReminders(true, null).block()).isZero();
-        verify(pollStore).setReminderMessageId("poll-2", null);
+        verify(pollStore).setReminderMessageIds("poll-2", List.of());
     }
 
     @Test
@@ -427,9 +427,8 @@ class ReminderServiceFlowTest {
     }
 
     @Test
-    void deleteTrackedReminder_whenTrackedIdIsBlank_isANoOp() {
+    void deleteTrackedReminder_whenNothingIsTracked_isANoOpOnBothOverloads() {
         Poll poll = new Poll("poll-blank-reminder", "1501", "creator", dates("2026-04-19"), null, 0L);
-        poll.setReminderMessageId("   ");
 
         GatewayDiscordClient client = mock(GatewayDiscordClient.class);
         PollStore pollStore = mock(PollStore.class);
@@ -461,7 +460,7 @@ class ReminderServiceFlowTest {
 
         ReminderService service = new ReminderService(mock(GatewayDiscordClient.class), mock(PollStore.class), mock(ConfigService.class), Clock.systemUTC());
 
-        assertThat(service.sendMentionMessages(channel, poll, Set.of("u1")).block()).isEqualTo("7007");
+        assertThat(service.sendMentionMessages(channel, poll, Set.of("u1")).block()).containsExactly("7007");
         verify(createMono, never()).withMessageReference(ArgumentMatchers.any(MessageReferenceData.class));
     }
 
@@ -489,13 +488,13 @@ class ReminderServiceFlowTest {
             }
 
             @Override
-            protected Mono<String> sendMentionMessages(GuildMessageChannel target, Poll ignored, Set<String> userIds) {
+            protected Mono<List<String>> sendMentionMessages(GuildMessageChannel target, Poll ignored, Set<String> userIds) {
                 return Mono.empty();
             }
         };
 
         assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
-        verify(pollStore, never()).setReminderMessageId(ArgumentMatchers.anyString(), ArgumentMatchers.anyString());
+        verify(pollStore, never()).setReminderMessageIds(ArgumentMatchers.anyString(), ArgumentMatchers.anyList());
         verify(pollStore).setLastRemindedAt(ArgumentMatchers.eq("poll-no-id"), ArgumentMatchers.anyLong());
     }
 
@@ -688,7 +687,7 @@ class ReminderServiceFlowTest {
 
         long before = System.currentTimeMillis();
         assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
-        verify(pollStore).setReminderMessageId("poll-14", "sent-14");
+        verify(pollStore).setReminderMessageIds("poll-14", List.of("sent-14"));
         ArgumentCaptor<Long> remindedAt = ArgumentCaptor.forClass(Long.class);
         verify(pollStore).setLastRemindedAt(ArgumentMatchers.eq("poll-14"), remindedAt.capture());
         assertThat(remindedAt.getValue()).isBetween(before, System.currentTimeMillis());
@@ -704,7 +703,7 @@ class ReminderServiceFlowTest {
         Poll poll = new Poll("poll-15", "1015", "creator", dates("2026-04-19"), null, 0L);
         when(client.getChannelById(Snowflake.of("1015")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
         Mockito.doThrow(new RuntimeException("persist failed"))
-                .when(pollStore).setReminderMessageId("poll-15", "sent-15");
+                .when(pollStore).setReminderMessageIds("poll-15", List.of("sent-15"));
 
         ProbeReminderService service = new ProbeReminderService(client, pollStore,
                 new ChannelSettings.Reminders(true, 24, null),
@@ -724,7 +723,7 @@ class ReminderServiceFlowTest {
         GuildMessageChannel channel = mock(GuildMessageChannel.class);
         Message previousReminder = mock(Message.class);
         Poll poll = new Poll("poll-16", "1016", "creator", dates("2026-04-19"), null, 0L);
-        poll.setReminderMessageId("900016");
+        poll.setReminderMessageIds(List.of("900016"));
         MessageCreateMono createMono = completedMessageCreateMono("900017");
 
         when(client.getChannelById(Snowflake.of("1016")).ofType(GuildMessageChannel.class))
@@ -745,7 +744,7 @@ class ReminderServiceFlowTest {
 
         assertThat(service.processPollReminder(poll, true).block()).isEqualTo(1);
         verify(previousReminder).delete();
-        verify(pollStore).setReminderMessageId("poll-16", "900017");
+        verify(pollStore).setReminderMessageIds("poll-16", List.of("900017"));
     }
 
     @Test
@@ -755,7 +754,7 @@ class ReminderServiceFlowTest {
         GuildMessageChannel channel = mock(GuildMessageChannel.class);
         Message message = mock(Message.class);
         Poll poll = new Poll("poll-del", "1201", "creator", dates("2026-04-19"), null, 0L);
-        poll.setReminderMessageId("1202");
+        poll.setReminderMessageIds(List.of("1202"));
 
         when(client.getChannelById(Snowflake.of("1201")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
         when(channel.getMessageById(Snowflake.of("1202"))).thenReturn(Mono.just(message));
@@ -764,7 +763,7 @@ class ReminderServiceFlowTest {
         ReminderService service = new ReminderService(client, pollStore, new ConfigService(pollStore), Clock.systemUTC());
         service.deleteTrackedReminder(poll).block();
 
-        verify(pollStore).setReminderMessageId("poll-del", null);
+        verify(pollStore).setReminderMessageIds("poll-del", List.of());
     }
 
     @Test
@@ -777,7 +776,7 @@ class ReminderServiceFlowTest {
         service.deleteTrackedReminder(poll).block();
 
         verify(client, never()).getChannelById(Snowflake.of("1203"));
-        verify(pollStore, never()).setReminderMessageId("poll-del-empty", null);
+        verify(pollStore, never()).setReminderMessageIds("poll-del-empty", List.of());
     }
 
     @Test
@@ -787,19 +786,19 @@ class ReminderServiceFlowTest {
         GuildMessageChannel channel = mock(GuildMessageChannel.class);
         Message message = mock(Message.class);
         Poll poll = new Poll("poll-del2", "1211", "creator", dates("2026-04-19"), null, 0L);
-        poll.setReminderMessageId("1212");
+        poll.setReminderMessageIds(List.of("1212"));
 
         when(client.getChannelById(Snowflake.of("1211")).ofType(GuildMessageChannel.class)).thenReturn(Mono.just(channel));
         when(channel.getMessageById(Snowflake.of("1212"))).thenReturn(Mono.just(message));
         when(message.delete()).thenReturn(Mono.empty());
         Mockito.doThrow(new RuntimeException("db failed"))
                 .when(pollStore)
-                .setReminderMessageId("poll-del2", null);
+                .setReminderMessageIds("poll-del2", List.of());
 
         ReminderService service = new ReminderService(client, pollStore, new ConfigService(pollStore), Clock.systemUTC());
         service.deleteTrackedReminder(poll).block();
 
-        verify(pollStore).setReminderMessageId("poll-del2", null);
+        verify(pollStore).setReminderMessageIds("poll-del2", List.of());
     }
 
     @Test
@@ -822,9 +821,9 @@ class ReminderServiceFlowTest {
         when(channel.createMessage(ArgumentMatchers.contains("Reminder: please respond to the poll above")))
                 .thenReturn(createMono);
 
-        String firstId = service.sendMentionMessages(channel, poll, Set.of("u1", "u2")).block();
+        List<String> ids = service.sendMentionMessages(channel, poll, Set.of("u1", "u2")).block();
 
-        assertThat(firstId).isEqualTo("1302");
+        assertThat(ids).containsExactly("1302");
     }
 
     @Test
@@ -838,9 +837,9 @@ class ReminderServiceFlowTest {
         when(channel.createMessage(ArgumentMatchers.contains("Reminder: please respond to the poll above")))
                 .thenReturn(createMono);
 
-        String firstId = service.sendMentionMessages(channel, poll, Set.of("u1")).block();
+        List<String> ids = service.sendMentionMessages(channel, poll, Set.of("u1")).block();
 
-        assertThat(firstId).isEqualTo("1303");
+        assertThat(ids).containsExactly("1303");
         verify(createMono).withMessageReference(ArgumentMatchers.any(MessageReferenceData.class));
     }
 
@@ -857,9 +856,9 @@ class ReminderServiceFlowTest {
                 .thenReturn(failingReplyMono)
                 .thenReturn(fallbackMono);
 
-        String firstId = service.sendMentionMessages(channel, poll, Set.of("u1")).block();
+        List<String> ids = service.sendMentionMessages(channel, poll, Set.of("u1")).block();
 
-        assertThat(firstId).isEqualTo("1305");
+        assertThat(ids).containsExactly("1305");
         verify(failingReplyMono).withMessageReference(ArgumentMatchers.any(MessageReferenceData.class));
     }
 
@@ -886,7 +885,7 @@ class ReminderServiceFlowTest {
             }
         };
 
-        assertThat(service.sendMentionMessages(channel, poll, Set.of("u1", "u2")).block()).isEqualTo("2001");
+        assertThat(service.sendMentionMessages(channel, poll, Set.of("u1", "u2")).block()).containsExactly("2001", "2002");
         // The second chunk carries the users who did not fit in the first message; skipping it, or
         // resending the first chunk while retrying it, are both visible to everyone in the channel.
         verify(channel, times(1)).createMessage(prefix + "chunk-a");
@@ -1040,8 +1039,8 @@ class ReminderServiceFlowTest {
         }
 
         @Override
-        protected Mono<String> sendMentionMessages(GuildMessageChannel channel, Poll poll, Set<String> userIds) {
-            return Mono.just(mentionResult);
+        protected Mono<List<String>> sendMentionMessages(GuildMessageChannel channel, Poll poll, Set<String> userIds) {
+            return Mono.just(List.of(mentionResult));
         }
     }
 

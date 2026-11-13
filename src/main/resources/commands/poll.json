@@ -1,5 +1,6 @@
 {
   "name": "poll",
+  "contexts": [0],
   "description": "Poll management commands",
   "options": [
     {

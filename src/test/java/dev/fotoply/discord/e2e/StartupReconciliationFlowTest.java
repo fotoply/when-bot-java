@@ -41,6 +41,41 @@ class StartupReconciliationFlowTest extends ScenarioTest {
     }
 
     @Test
+    void readyReconciliation_pollWhoseMessageIsGone_removesItsReminderMessagesWhenItClosesIt() throws Exception {
+        FakeChannel channel = guild.textChannel("95081");
+        Poll stale = pollStore().createPoll("95081", GUILD_ID, "95082", List.of(dayDate(2)), null);
+        pollStore().setMessageAndChannel(stale.getId(), "95081", "95083");
+        FakeMessage first = channel.botMessage("Reminder: please respond to the poll above\n<@95085>", List.of());
+        FakeMessage second = channel.botMessage("Reminder: please respond to the poll above\n<@95086>", List.of());
+        pollStore().setReminderMessageIds(stale.getId(), List.of(first.id(), second.id()));
+        bot.start();
+
+        discord.emitReady().awaitCompletion();
+
+        Await.untilAsserted(() -> {
+            assertThat(stored(stale).isClosed()).isTrue();
+            assertThat(first.isDeleted()).isTrue();
+            assertThat(second.isDeleted()).isTrue();
+        });
+        assertThat(stored(stale).getReminderMessageIds()).isEmpty();
+    }
+
+    @Test
+    void readyReconciliation_pollWhoseChannelIsGone_closesItWithoutTryingToRemoveItsReminder() throws Exception {
+        FakeChannel channel = guild.textChannel("95091");
+        Poll poll = existingPoll(channel, GUILD_ID, "95092", List.of(dayDate(2)), Set.of());
+        FakeMessage reminder = channel.botMessage("Reminder: please respond to the poll above\n<@95095>", List.of());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(reminder.id()));
+        channel.delete();
+        bot.start();
+
+        discord.emitReady().awaitCompletion();
+
+        Await.until("the poll whose channel is gone is closed", () -> stored(poll).isClosed());
+        assertThat(reminder.isDeleted()).as("a deleted channel has nothing left to remove").isFalse();
+    }
+
+    @Test
     void readyReconciliation_unexpectedFetchError_keepsPollOpen() throws Exception {
         FakeChannel channel = guild.textChannel("95004");
         Poll poll = existingPoll(channel, GUILD_ID, "95014", List.of(dayDate(2)), Set.of());

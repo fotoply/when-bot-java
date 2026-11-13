@@ -101,6 +101,7 @@ class SlashCommandListenerTest {
     @Test
     void pollSlash_subcommandLookup_whenMissing_repliesWithError() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCommandName()).thenReturn("poll");
         when(event.getOptions()).thenReturn(List.of());
 
@@ -112,6 +113,7 @@ class SlashCommandListenerTest {
     @Test
     void pollSlash_listRequested_whenNoOpenPolls_repliesExplicitly() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
         when(event.getCommandName()).thenReturn("poll");
         when(event.getOptions()).thenReturn(List.of(sub));
@@ -184,6 +186,7 @@ class SlashCommandListenerTest {
     @Test
     void pollSlash_repostRequested_whenIdUnknown_repliesExplicitly() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOption idOption = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOptionValue idValue = mock(ApplicationCommandInteractionOptionValue.class);
@@ -204,6 +207,7 @@ class SlashCommandListenerTest {
     @Test
     void pollSlash_repostRequested_whenRequesterNotCreator_rejected() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOption idOption = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOptionValue idValue = mock(ApplicationCommandInteractionOptionValue.class);
@@ -226,6 +230,7 @@ class SlashCommandListenerTest {
     @Test
     void pollSlash_repostRequested_whenProvidedDestinationNotTextSendable_repliesWithDestinationError() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOption idOption = mock(ApplicationCommandInteractionOption.class);
         ApplicationCommandInteractionOption channelOption = mock(ApplicationCommandInteractionOption.class);
@@ -254,6 +259,7 @@ class SlashCommandListenerTest {
     @Test
     void pollSlash_subcommandLookup_whenUnknown_rejected() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         ApplicationCommandInteractionOption sub = mock(ApplicationCommandInteractionOption.class);
 
         when(event.getCommandName()).thenReturn("poll");
@@ -269,6 +275,7 @@ class SlashCommandListenerTest {
     @SuppressWarnings("unchecked")
     void whenSlash_initialInteraction_whenRoleProvided_carriesTheRoleInTheMenuIds() {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCommandName()).thenReturn("when");
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of("777")));
 
@@ -286,6 +293,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_firstDateSelection_whenValuesEmpty_repliesWithValidationError() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, null).firstCustomId());
         when(event.getValues()).thenReturn(List.of());
 
@@ -298,6 +306,7 @@ class SlashCommandListenerTest {
     @SuppressWarnings("unchecked")
     void whenSelect_firstDateSelection_whenNextNavigation_rendersTheNextPageOffset() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCustomId()).thenReturn(new WhenSetup("9", false, 0, null).firstCustomId());
         when(event.getValues()).thenReturn(List.of(InteractionIds.NAV_FIRST_NEXT));
 
@@ -312,6 +321,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_firstDateSelection_whenDateInvalid_repliesThatItIsNoLongerAvailable() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, null).firstCustomId());
         when(event.getValues()).thenReturn(List.of("not-a-date"));
 
@@ -323,6 +333,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_lastDateSelection_whenCustomIdIsALegacyOne_repliesThatTheSetupExpired() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCustomId()).thenReturn(InteractionIds.WHEN_LAST);
 
         listener.handleSelect(event).block();
@@ -338,6 +349,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_lastDateSelection_whenRangeReversed_repliesWithValidationError() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, upcoming(5)).lastCustomId());
         when(event.getValues()).thenReturn(List.of(upcoming(4).toString()));
 
@@ -349,6 +361,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_lastDateSelection_whenRangeLargerThanTwentyDays_repliesWithValidationError() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, upcoming(1)).lastCustomId());
         when(event.getValues()).thenReturn(List.of(upcoming(25).toString()));
 
@@ -360,6 +373,7 @@ class SlashCommandListenerTest {
     @Test
     void whenSelect_lastDateSelection_whenExactlyTwentyDaysAndNoTextChannel_defersWithoutCreatingPoll() {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("7001")));
         when(event.getCustomId()).thenReturn(new WhenSetup(null, false, 0, upcoming(1)).lastCustomId());
         when(event.getValues()).thenReturn(List.of(upcoming(20).toString()));
         when(event.getInteraction().getChannel()).thenReturn(reactor.core.publisher.Mono.empty());

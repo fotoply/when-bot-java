@@ -32,7 +32,7 @@ class PollStoreExampleDataTest {
             assertThat(all).anyMatch(Poll::isClosed);
             assertThat(all).anyMatch(p -> !p.isClosed());
             assertThat(pollsWithoutNoneRow(dbPath)).isZero();
-            assertThat(all).anyMatch(p -> p.getReminderMessageId() != null && !p.getReminderMessageId().isBlank());
+            assertThat(all).anyMatch(p -> !p.getReminderMessageIds().isEmpty());
 
             String delayMs = store.getChannelConfig("517400705095434248", ChannelConfigKeys.READY_DELAY_MS).orElse(null);
             assertThat(delayMs).isEqualTo("2000");

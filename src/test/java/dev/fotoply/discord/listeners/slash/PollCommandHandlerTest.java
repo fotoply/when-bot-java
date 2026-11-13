@@ -174,7 +174,7 @@ class PollCommandHandlerTest {
         when(event.getCommandName()).thenReturn("poll");
         when(event.getOptions()).thenReturn(List.of(subcommand));
         when(event.getInteraction().getUser().getId().asString()).thenReturn(CREATOR_ID);
-        when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
         when(event.getInteraction().getChannel().ofType(MessageChannel.class)).thenReturn(Mono.just(channel));
         DeferredReplies.stub(event);
         return event;

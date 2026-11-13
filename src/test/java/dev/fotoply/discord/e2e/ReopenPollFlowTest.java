@@ -82,6 +82,18 @@ class ReopenPollFlowTest extends ScenarioTest {
     }
 
     @Test
+    void reopenPoll_contextMenu_inADirectMessage_isRefusedAsAdminOnly() {
+        bot.start();
+        FakeChannel dm = discord.dmChannel("97041");
+        FakeMessage message = dm.userMessage("97042", "just a message");
+
+        InteractionHandle reopen = discord.user("97042").in(dm).messageCommand("Reopen poll", message).emit();
+
+        assertRepliedEphemerally(reopen, "Only admins can reopen polls.");
+        assertThat(dm.messages()).containsExactly(message);
+    }
+
+    @Test
     void reopenPoll_contextMenu_whenTargetIsNotPoll_repliesExplicitError() {
         bot.start();
         FakeChannel channel = guild.textChannel("97032");

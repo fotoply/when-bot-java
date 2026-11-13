@@ -11,6 +11,7 @@ import discord4j.core.object.component.SelectMenu;
 import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.MessageChannel;
 import discord4j.core.spec.InteractionCallbackSpecDeferEditMono;
+import discord4j.core.spec.InteractionReplyEditMono;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import reactor.core.publisher.Mono;
@@ -57,6 +58,7 @@ class WhenSelectInteractionHandlerTest {
         SelectMenuInteractionEvent event = mock(SelectMenuInteractionEvent.class, RETURNS_DEEP_STUBS);
         when(event.getCustomId()).thenReturn(customId);
         when(event.getValues()).thenReturn(List.of(values));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
         return event;
     }
 
@@ -363,9 +365,13 @@ class WhenSelectInteractionHandlerTest {
         when(event.getInteraction().getUser().getId().asString()).thenReturn(userId);
         when(event.deferEdit()).thenReturn(deferEditMono);
         when(deferEditMono.then(any(Mono.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        InteractionReplyEditMono editMono = mock(InteractionReplyEditMono.class);
+        when(event.editReply()).thenReturn(editMono);
+        when(editMono.withContentOrNull(anyString())).thenReturn(editMono);
+        when(editMono.withComponents(anyList())).thenReturn(editMono);
+        when(editMono.then()).thenReturn(Mono.empty());
         when(event.getInteraction().getChannel()).thenReturn(Mono.just(channel));
         when(channel.getId()).thenReturn(Snowflake.of(channelId));
-        when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
         return event;
     }
 
@@ -418,6 +424,47 @@ class WhenSelectInteractionHandlerTest {
     }
 
     @Test
+    void select_whenThereIsNoGuild_repliesThatItOnlyWorksInAServer() {
+        for (String id : List.of(new WhenSetup(null, false, 0, null).firstCustomId(),
+                new WhenSetup(null, false, 0, date("2026-05-01")).lastCustomId(), InteractionIds.WHEN_FIRST, InteractionIds.WHEN_LAST)) {
+            SelectMenuInteractionEvent event = firstEvent(id, "2026-05-01");
+            when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
+
+            handler().handleSelect(event).block();
+
+            verify(event.reply().withEphemeral(true)).withContent("The /when command only works in a server.");
+        }
+        verifyNoInteractions(pollService);
+    }
+
+    @Test
+    void select_whenTheSetupCarriesTheEveryoneRole_isRefused() throws Exception {
+        for (String id : List.of(new WhenSetup("9001", false, 0, null).firstCustomId(),
+                new WhenSetup("9001", false, 0, date("2026-05-01")).lastCustomId())) {
+            SelectMenuInteractionEvent event = firstEvent(id, "2026-05-01");
+
+            handler().handleSelect(event).block();
+
+            verify(event.reply().withEphemeral(true)).withContent(WhenSetup.EVERYONE_REFUSED);
+        }
+        verifyNoInteractions(pollService);
+    }
+
+    @Test
+    void lastSelect_whenTheChannelDefaultRoleIsTheEveryoneRole_createsThePollWithoutRoles() throws Exception {
+        offerDates(offered(1, 60));
+        when(pollService.buildDateRangeInclusive(date("2026-05-01"), date("2026-05-01"))).thenReturn(dates("2026-05-01"));
+        when(pollService.findDefaultRoleForChannel("2007")).thenReturn(Optional.of("9001"));
+        when(pollService.createPollForDateRange(anyString(), any(), anyString(), anyList(), any())).thenThrow(new RuntimeException("stop here"));
+        SelectMenuInteractionEvent event = completingLastEvent(new WhenSetup(null, false, 0, date("2026-05-01")), "2026-05-01", "u9", "2007");
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
+
+        handler().handleSelect(event).block();
+
+        verify(pollService).createPollForDateRange(eq("2007"), eq("9001"), eq("u9"), eq(dates("2026-05-01")), eq(Set.of()));
+    }
+
+    @Test
     void lastSelect_whenLinkingThePostedMessageFails_isSwallowed() throws Exception {
         offerDates(offered(1, 60));
         Poll poll = new Poll("poll-2", "2202", "u4", dates("2026-05-03"), null, 0L);
@@ -427,11 +474,35 @@ class WhenSelectInteractionHandlerTest {
         SelectMenuInteractionEvent event = completingLastEvent(new WhenSetup(null, false, 0, date("2026-05-03")), "2026-05-03", "u4", "2202");
         when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
         Message posted2203 = postedMessage("2203");
+        when(posted2203.delete()).thenReturn(Mono.empty());
         when(messageService.post(any(), eq(poll), eq(Optional.of(Snowflake.of("9001"))))).thenReturn(Mono.just(posted2203));
 
         handler().handleSelect(event).block();
 
         verify(pollService).linkPollMessage("poll-2", "2202", "2203");
+        // Without its link the message would show buttons whose votes are never drawn, so neither stays.
+        verify(pollService).removePoll("poll-2");
+        verify(posted2203).delete();
+        verify(event, never()).deleteReply();
+    }
+
+    @Test
+    void lastSelect_whenLinkingFailsAndTheMessageCannotBeDeleted_stillRemovesThePoll() throws Exception {
+        offerDates(offered(1, 60));
+        Poll poll = new Poll("poll-3", "2402", "u10", dates("2026-05-03"), null, 0L);
+        when(pollService.buildDateRangeInclusive(date("2026-05-03"), date("2026-05-03"))).thenReturn(dates("2026-05-03"));
+        when(pollService.createPollForDateRange(anyString(), any(), anyString(), anyList(), any())).thenReturn(poll);
+        doThrow(new RuntimeException("persist failed")).when(pollService).linkPollMessage("poll-3", "2402", "2403");
+        doThrow(new RuntimeException("cleanup failed")).when(pollService).removePoll("poll-3");
+        SelectMenuInteractionEvent event = completingLastEvent(new WhenSetup(null, false, 0, date("2026-05-03")), "2026-05-03", "u10", "2402");
+        Message posted2403 = postedMessage("2403");
+        when(posted2403.delete()).thenReturn(Mono.error(new RuntimeException("delete denied")));
+        when(messageService.post(any(), eq(poll), any())).thenReturn(Mono.just(posted2403));
+
+        handler().handleSelect(event).block();
+
+        verify(pollService).removePoll("poll-3");
+        verify(posted2403).delete();
     }
 
     private static Message postedMessage(String messageId) {

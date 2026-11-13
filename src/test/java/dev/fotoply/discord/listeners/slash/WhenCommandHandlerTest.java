@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import dev.fotoply.discord.listeners.WhenSetup;
@@ -29,12 +30,38 @@ class WhenCommandHandlerTest {
     }
 
     @Test
+    void handle_outsideAGuild_repliesThatItOnlyWorksInAServer() {
+        PollService pollService = mock(PollService.class);
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.empty());
+
+        new WhenCommandHandler(pollService).handle(event).block();
+
+        verify(event.reply().withEphemeral(true)).withContent("The /when command only works in a server.");
+        verifyNoInteractions(pollService);
+    }
+
+    @Test
+    void handle_whenTheRoleIsTheEveryoneRole_refusesAndOffersNoMenus() {
+        PollService pollService = mock(PollService.class);
+        ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
+        when(event.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of("9001")));
+
+        new WhenCommandHandler(pollService).handle(event).block();
+
+        verify(event.reply().withEphemeral(true)).withContent(WhenSetup.EVERYONE_REFUSED);
+        verifyNoInteractions(pollService);
+    }
+
+    @Test
     void handle_whenRoleProvided_buildsTwoMenusThatCarryTheRole() {
         PollService pollService = mock(PollService.class);
         WhenCommandHandler handler = new WhenCommandHandler(pollService);
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
 
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.of(Snowflake.of("777")));
         when(pollService.listUpcomingUtcDates(90)).thenReturn(dates("2026-04-18", "2026-04-19"));
 
@@ -56,6 +83,7 @@ class WhenCommandHandlerTest {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
 
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
         when(pollService.listUpcomingUtcDates(90)).thenReturn(dates("2026-04-18"));
 
@@ -74,6 +102,7 @@ class WhenCommandHandlerTest {
         List<LocalDate> upcomingDates = dates("2026-11-12", "2026-11-13", "2026-11-14", "2026-11-15", "2026-11-16");
 
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
         when(event.getOptionAsBoolean("weekends_only")).thenReturn(Optional.of(true));
         when(pollService.resolveWeekendsOnly("555", true)).thenReturn(true);
@@ -94,6 +123,7 @@ class WhenCommandHandlerTest {
         ChatInputInteractionEvent event = mock(ChatInputInteractionEvent.class, RETURNS_DEEP_STUBS);
 
         when(event.getInteraction().getChannelId()).thenReturn(Snowflake.of("555"));
+        when(event.getInteraction().getGuildId()).thenReturn(Optional.of(Snowflake.of("9001")));
         when(event.getOptionAsSnowflake("role")).thenReturn(Optional.empty());
         when(event.getOptionAsBoolean("weekends_only")).thenReturn(Optional.empty());
         when(pollService.resolveWeekendsOnly("555", null)).thenReturn(true);

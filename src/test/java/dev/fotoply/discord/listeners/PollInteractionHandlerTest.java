@@ -5,6 +5,7 @@ import dev.fotoply.discord.InteractionIds;
 import dev.fotoply.discord.service.PermissionService;
 import dev.fotoply.discord.service.PollService;
 import dev.fotoply.discord.service.PollUpdateBatchService;
+import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.interaction.ButtonInteractionEvent;
@@ -35,13 +36,16 @@ class PollInteractionHandlerTest {
 
     private PollService pollService;
     private PollUpdateBatchService pollUpdateBatchService;
+    private ReminderService reminderService;
     private PollInteractionHandler handler;
 
     @BeforeEach
     void setUp() {
         pollService = mock(PollService.class);
         pollUpdateBatchService = mock(PollUpdateBatchService.class);
-        handler = new PollInteractionHandler(pollService, new PermissionService(), pollUpdateBatchService);
+        reminderService = mock(ReminderService.class);
+        when(reminderService.deleteTrackedReminder(any(Poll.class))).thenReturn(Mono.empty());
+        handler = new PollInteractionHandler(pollService, new PermissionService(), pollUpdateBatchService, reminderService);
     }
 
     @Test
@@ -373,6 +377,7 @@ class PollInteractionHandlerTest {
         handler.handleButton(event).block();
 
         verify(pollService).cancelReadyNotification("poll-close-ok");
+        verify(reminderService).deleteTrackedReminder(poll);
         verify(pollUpdateBatchService).flushNow("poll-close-ok");
     }
 

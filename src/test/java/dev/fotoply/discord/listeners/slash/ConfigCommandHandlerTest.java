@@ -20,8 +20,10 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -232,6 +234,29 @@ class ConfigCommandHandlerTest {
         run(event);
 
         verify(event.reply().withEphemeral(true)).withContent("Missing role option.");
+    }
+
+    @Test
+    void defaultRoleSubcommand_whenSetToTheEveryoneRole_refusesAndStoresNothing() {
+        PermissionSet perms = PermissionSet.none();
+        ApplicationCommandInteractionOption defaultRole = mock(ApplicationCommandInteractionOption.class);
+        ApplicationCommandInteractionOptionValue roleValue = mock(ApplicationCommandInteractionOptionValue.class);
+        ApplicationCommandInteractionOption roleOption = mock(ApplicationCommandInteractionOption.class);
+        when(roleValue.asSnowflake()).thenReturn(Snowflake.of("1"));
+        when(roleOption.getValue()).thenReturn(Optional.of(roleValue));
+        when(defaultRole.getName()).thenReturn("default-role");
+        ApplicationCommandInteractionOption actionOption = stringOption("set");
+        when(defaultRole.getOption("action")).thenReturn(Optional.of(actionOption));
+        when(defaultRole.getOption("role")).thenReturn(Optional.of(roleOption));
+
+        ChatInputInteractionEvent event = baseEvent(perms, Optional.of(Snowflake.of("1")), List.of(defaultRole));
+        when(permissionService.isAdmin(perms)).thenReturn(true);
+
+        run(event);
+
+        verify(event.reply().withEphemeral(true)).withContent(
+                "@everyone cannot be the default role. Clear the default role to ask everyone who can see the channel.");
+        verify(configService, never()).setDefaultRole(anyString(), anyString());
     }
 
     @Test

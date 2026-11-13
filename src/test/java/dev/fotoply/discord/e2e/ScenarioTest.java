@@ -205,6 +205,18 @@ public abstract class ScenarioTest {
         assertThat(handle.content()).isEqualTo(text);
     }
 
+    /** A valid picture, as small as a PNG gets, for members whose avatar the bot will download. */
+    protected static byte[] pngAvatar() {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(4, 4, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try {
+            javax.imageio.ImageIO.write(image, "png", bytes);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        return bytes.toByteArray();
+    }
+
     protected static FakeMessage onlyMessageIn(FakeChannel channel) {
         assertThat(channel.messages()).as("messages in channel " + channel.id()).hasSize(1);
         FakeMessage message = channel.messages().getFirst();

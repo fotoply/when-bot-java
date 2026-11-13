@@ -230,12 +230,12 @@ public class ReminderService {
                     return client.getChannelById(Snowflake.of(channelId))
                             .ofType(GuildMessageChannel.class)
                             .flatMap(channel -> deleteTrackedReminder(channel, poll)
-                                    .then(sendMentionMessages(channel, poll, nonResponders).defaultIfEmpty(""))
-                                    .flatMap(firstReminderId -> {
+                                    .then(sendMentionMessages(channel, poll, nonResponders).defaultIfEmpty(List.of()))
+                                    .flatMap(reminderIds -> {
                                         try {
                                             pollStore.setLastRemindedAt(poll.getId(), now.toEpochMilli());
-                                            if (!firstReminderId.isBlank()) {
-                                                pollStore.setReminderMessageId(poll.getId(), firstReminderId);
+                                            if (!reminderIds.isEmpty()) {
+                                                pollStore.setReminderMessageIds(poll.getId(), reminderIds);
                                             }
                                         } catch (Exception e) {
                                             LOGGER.warn("Failed to persist reminder state for {}", poll.getId(), e);
@@ -247,38 +247,44 @@ public class ReminderService {
     }
 
     public Mono<Void> deleteTrackedReminder(Poll poll) {
-        String previousMessageId = poll.getReminderMessageId();
-        if (previousMessageId == null || previousMessageId.isBlank()) {
+        if (poll.getReminderMessageIds().isEmpty()) {
             return Mono.empty();
         }
 
+        // A channel that cannot be reached leaves nothing to delete; it must not stop a poll from closing.
         return client.getChannelById(Snowflake.of(poll.getChannelId()))
                 .ofType(GuildMessageChannel.class)
-                .flatMap(channel -> deleteTrackedReminder(channel, poll));
+                .flatMap(channel -> deleteTrackedReminder(channel, poll))
+                .onErrorResume(lookupError -> {
+                    LOGGER.warn("Failed to reach the channel to delete the reminder of poll {}", poll.getId(), lookupError);
+                    return Mono.empty();
+                });
     }
 
     protected Mono<Void> deleteTrackedReminder(GuildMessageChannel channel, Poll poll) {
-        String previousMessageId = poll.getReminderMessageId();
-        if (previousMessageId == null || previousMessageId.isBlank()) {
+        List<String> previousMessageIds = poll.getReminderMessageIds();
+        if (previousMessageIds.isEmpty()) {
             return Mono.empty();
         }
 
-        return channel.getMessageById(Snowflake.of(previousMessageId))
-                .flatMap(Message::delete)
-                .onErrorResume(deleteError -> {
-                    LOGGER.warn("Failed to delete prior reminder message {} for poll {}", previousMessageId, poll.getId(), deleteError);
-                    return Mono.empty();
-                })
+        // One message that is already gone must not keep the others in the channel.
+        return Flux.fromIterable(previousMessageIds)
+                .concatMap(previousMessageId -> channel.getMessageById(Snowflake.of(previousMessageId))
+                        .flatMap(Message::delete)
+                        .onErrorResume(deleteError -> {
+                            LOGGER.warn("Failed to delete prior reminder message {} for poll {}", previousMessageId, poll.getId(), deleteError);
+                            return Mono.empty();
+                        }))
                 .then(Mono.fromRunnable(() -> {
                     try {
-                        pollStore.setReminderMessageId(poll.getId(), null);
+                        pollStore.setReminderMessageIds(poll.getId(), List.of());
                     } catch (Exception e) {
                         LOGGER.warn("Failed clearing reminder message id for {}", poll.getId(), e);
                     }
                 }));
     }
 
-    protected Mono<String> sendMentionMessages(GuildMessageChannel channel, Poll poll, Set<String> userIds) {
+    protected Mono<List<String>> sendMentionMessages(GuildMessageChannel channel, Poll poll, Set<String> userIds) {
         String prefix = "Reminder: please respond to the poll" + (poll.getMessageId() != null ? " above" : "") + "\n";
 
         List<String> chunks = splitMentions(userIds, 2000 - prefix.length());
@@ -291,10 +297,10 @@ public class ReminderService {
         return Flux.fromIterable(chunks)
                 .concatMap(chunk -> sendMentionChunk(channel, prefix + chunk, replyReference))
                 .map(message -> message.getId().asString())
-                // Only the first id is tracked, but reducing instead of taking next() matters: next()
-                // cancels the flux as soon as the first message lands, which would silently drop every
-                // non-responder who did not fit into that first message.
-                .reduce((firstId, laterId) -> firstId);
+                // Collecting all of them matters twice: every message has to be tracked to be removed
+                // later, and next() would cancel the flux as soon as the first message lands, silently
+                // dropping every non-responder who did not fit into it.
+                .collectList();
     }
 
     /**

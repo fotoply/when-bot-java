@@ -55,6 +55,17 @@ class ReminderFlowTest extends ScenarioTest {
     }
 
     @Test
+    void remindCommand_inADirectMessage_isRefusedAsAdminOnly() {
+        bot.start();
+        FakeChannel dm = discord.dmChannel("93406");
+
+        InteractionHandle remind = discord.user("93407").in(dm).slash("remind").sub("now").emit();
+
+        assertRepliedEphemerally(remind, "Admin only command.");
+        assertThat(dm.allMessages()).isEmpty();
+    }
+
+    @Test
     void remindCommand_whenNonAdmin_repliesAdminOnlyAndSkipsSweep() throws Exception {
         bot.start();
         FakeChannel channel = guild.textChannel("93411");
@@ -67,7 +78,7 @@ class ReminderFlowTest extends ScenarioTest {
         assertRepliedEphemerally(remindNow, "Admin only command.");
         assertThat(channel.messages()).as("a sweep would have reminded the member who has not answered")
                 .containsExactly(messageOf(poll));
-        assertThat(stored(poll).getReminderMessageId()).isNull();
+        assertThat(stored(poll).getReminderMessageIds()).isEmpty();
         assertThat(stored(poll).getLastRemindedAt()).isNull();
     }
 
@@ -91,7 +102,7 @@ class ReminderFlowTest extends ScenarioTest {
         FakeMessage reminder = onlyReminderIn(channel);
         assertReminderFor(reminder, poll, "<@10103>");
         assertThat(reminder.content()).doesNotContain("<@10101>").doesNotContain("<@10102>");
-        assertThat(stored(poll).getReminderMessageId()).isEqualTo(reminder.id());
+        assertThat(stored(poll).getReminderMessageIds()).containsExactly(reminder.id());
     }
 
     @Test
@@ -110,7 +121,7 @@ class ReminderFlowTest extends ScenarioTest {
         assertAnsweredAfterDeferral(remindNow, "Reminder sweep completed. Poll batches reminded: 1");
         assertReminderFor(onlyReminderIn(channel), poll, "<@10401>");
         assertThat(otherChannel.messages()).containsExactly(messageOf(otherPoll));
-        assertThat(stored(otherPoll).getReminderMessageId()).isNull();
+        assertThat(stored(otherPoll).getReminderMessageIds()).isEmpty();
     }
 
     @Test
@@ -138,7 +149,7 @@ class ReminderFlowTest extends ScenarioTest {
         FakeMessage reminder = onlyReminderIn(channel);
         assertReminderFor(reminder, poll, "<@10203>");
         assertThat(reminder.content()).doesNotContain("<@10204>");
-        assertThat(stored(poll).getReminderMessageId()).isEqualTo(reminder.id());
+        assertThat(stored(poll).getReminderMessageIds()).containsExactly(reminder.id());
     }
 
     @Test
@@ -161,33 +172,46 @@ class ReminderFlowTest extends ScenarioTest {
         FakeMessage reminder = onlyReminderIn(channel);
         assertReminderFor(reminder, poll, "<@10303>");
         assertThat(reminder.content()).doesNotContain("<@10399>");
-        assertThat(stored(poll).getReminderMessageId()).isEqualTo(reminder.id());
+        assertThat(stored(poll).getReminderMessageIds()).containsExactly(reminder.id());
         assertThat(otherChannel.allMessages()).isEmpty();
     }
 
     @Test
-    @Disabled("Known issue: a poll scoped to @everyone (role id = guild id) matches no member, so nobody is reminded")
-    void remindNow_pollScopedToTheEveryoneRole_mentionsEveryChannelMember() throws Exception {
+    void remindNow_pollThatIsScopedToTheEveryoneRole_remindsEveryChannelMemberAndShowsNoRoleMention() throws Exception {
         bot.start();
         FakeChannel channel = guild.textChannel("98061");
-        // Discord's @everyone role has the id of the guild, and members never list it among their roles.
-        guild.role(GUILD_ID, "@everyone");
         channel.member("98063");
+        channel.member("98064");
         guild.member("98062").asAdmin();
-        FakeUser creator = discord.user("98065");
-        SetupMenus setup = startSetup(creator, channel, GUILD_ID, null);
-        SetupMenus afterFirst = selectInFirstMenu(creator, channel, setup, day(2));
-        assertSetupFinished(finishSetup(creator, channel, afterFirst, day(2)), afterFirst);
-        Poll poll = pollStore().findByMessageId(onlyMessageIn(channel).id()).orElseThrow();
-        assertThat(poll.getRoleIds()).containsExactly(GUILD_ID);
+        // Polls from before @everyone was refused as a role carry the id of their guild.
+        Poll poll = existingPoll(channel, GUILD_ID, "98065", List.of(dayDate(2)), Set.of(GUILD_ID));
+        assertThat(poll.getRoleIds()).as("read back from the store, such a poll has no role").isEmpty();
+        vote("98064", poll, day(2));
 
         discord.user("98062").in(channel).slash("remind").sub("now").emit();
 
         assertReminderFor(onlyReminderIn(channel), poll, "<@98063>");
+        assertThat(messageOf(poll).content()).startsWith("Poll\n").doesNotContain("<@&");
     }
 
     @Test
-    @Disabled("Known issue: when a reminder needs several messages only the first is tracked, so the rest are never cleaned up")
+    void remindNow_everyonePollWithoutGuildOnRecord_isReadAsRoleLessOnceTheBotLearnsItsGuild() throws Exception {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98066");
+        channel.member("98067");
+        guild.member("98068").asAdmin();
+        Poll poll = existingPoll(channel, null, "98069", List.of(dayDate(2)), Set.of(GUILD_ID));
+        assertThat(stored(poll).getRoleIds()).as("the guild is unknown, so the role id cannot be told from a real role").containsExactly(GUILD_ID);
+
+        discord.emitReady().awaitCompletion();
+
+        assertThat(stored(poll).getGuildId()).isEqualTo(GUILD_ID);
+        assertThat(stored(poll).getRoleIds()).isEmpty();
+        discord.user("98068").in(channel).slash("remind").sub("now").emit();
+        assertReminderFor(onlyReminderIn(channel), stored(poll), "<@98067>");
+    }
+
+    @Test
     void remindNow_reminderThatNeededSeveralMessages_isRemovedCompletelyByTheNextReminder() throws Exception {
         bot.start();
         FakeChannel channel = guild.textChannel("98091");
@@ -212,6 +236,83 @@ class ReminderFlowTest extends ScenarioTest {
         assertThat(channel.messages()).hasSize(4).contains(pollMessage);
     }
 
+    @Test
+    void remindNow_whenOneMessageOfThePreviousReminderWasDeletedByHand_removesTheRestAndPostsTheNewReminder() throws Exception {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98101");
+        channel.member("98105");
+        guild.member("98102").asAdmin();
+        Poll poll = createPollThroughWhenFlow(discord.user("98103"), channel, day(2), day(2));
+        FakeMessage first = channel.botMessage("Reminder: please respond to the poll above\n<@98106>", List.of());
+        FakeMessage gone = channel.botMessage("Reminder: please respond to the poll above\n<@98107>", List.of());
+        FakeMessage last = channel.botMessage("Reminder: please respond to the poll above\n<@98108>", List.of());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(first.id(), gone.id(), last.id()));
+        gone.markDeleted();
+
+        InteractionHandle remindNow = discord.user("98102").in(channel).slash("remind").sub("now").emit();
+
+        assertAnsweredAfterDeferral(remindNow, "Reminder sweep completed. Poll batches reminded: 1");
+        assertThat(first.isDeleted()).isTrue();
+        assertThat(last.isDeleted()).isTrue();
+        FakeMessage reminder = onlyReminderIn(channel);
+        assertReminderFor(reminder, poll, "<@98105>");
+        assertThat(stored(poll).getReminderMessageIds()).containsExactly(reminder.id());
+    }
+
+    /**
+     * Answering does not take the reminder down by itself: it stays until the next reminder that is due finds
+     * nobody left to remind, and then every message of it goes.
+     */
+    @Test
+    void hourlySweep_whenTheLastNonResponderHasAnswered_removesEveryMessageOfTheReminderAndPostsNothing() throws Exception {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98111");
+        for (int i = 0; i < 200; i++) {
+            channel.member(Long.toString(1_000_000_000_000_000_000L + i));
+        }
+        guild.member("98112").asAdmin();
+        Poll poll = createPollThroughWhenFlow(discord.user("98113"), channel, day(5), day(5));
+        discord.user("98112").in(channel).slash("remind").sub("now").emit();
+        List<FakeMessage> reminder = remindersIn(channel);
+        assertThat(reminder).hasSize(3);
+
+        for (int i = 0; i < 200; i++) {
+            pollStore().toggleVote(poll.getId(), dayDate(5), Long.toString(1_000_000_000_000_000_000L + i));
+        }
+        assertThat(reminder).as("answering alone leaves the reminder in the channel")
+                .noneSatisfy(message -> assertThat(message.isDeleted()).isTrue());
+
+        clock.advance(Duration.ofDays(1));
+        runHourlySweep();
+
+        assertThat(reminder).allSatisfy(message -> assertThat(message.isDeleted()).isTrue());
+        assertThat(remindersIn(channel)).isEmpty();
+        assertThat(stored(poll).getReminderMessageIds()).isEmpty();
+    }
+
+    @Test
+    void hourlySweep_pollWhoseDatesHaveAllPassed_removesEveryMessageOfItsReminder() throws Exception {
+        FakeChannel channel = guild.textChannel("98121");
+        channel.member("98125");
+        Poll poll = existingPoll(channel, GUILD_ID, "98122", List.of(dayDate(0), dayDate(1)), Set.of());
+        FakeMessage pollMessage = messageOf(poll);
+        FakeMessage first = channel.botMessage("Reminder: please respond to the poll above\n<@98126>", List.of());
+        FakeMessage second = channel.botMessage("Reminder: please respond to the poll above\n<@98127>", List.of());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(first.id(), second.id()));
+        clock.advance(Duration.ofDays(3));
+        bot.start();
+
+        runHourlySweep();
+
+        Await.untilAsserted(() -> {
+            assertThat(stored(poll).isClosed()).isTrue();
+            assertThat(first.isDeleted()).isTrue();
+            assertThat(second.isDeleted()).isTrue();
+            assertThat(pollMessage.content()).contains("Poll (closed)");
+        });
+        assertThat(stored(poll).getReminderMessageIds()).isEmpty();
+    }
+
     // ---------------------------------------------------------------------------------------------
     // The hourly sweep: expiry first, then reminders
     // ---------------------------------------------------------------------------------------------
@@ -223,7 +324,7 @@ class ReminderFlowTest extends ScenarioTest {
         Poll poll = existingPoll(channel, GUILD_ID, "96012", List.of(dayDate(0), dayDate(1)), Set.of());
         FakeMessage pollMessage = messageOf(poll);
         FakeMessage reminder = channel.botMessage("Reminder: please respond to the poll above\n<@96015>", List.of());
-        pollStore().setReminderMessageId(poll.getId(), reminder.id());
+        pollStore().setReminderMessageIds(poll.getId(), List.of(reminder.id()));
         clock.advance(Duration.ofDays(3));
         bot.start();
 
@@ -234,7 +335,7 @@ class ReminderFlowTest extends ScenarioTest {
             assertThat(pollMessage.content()).contains("Poll (closed)");
             assertThat(reminder.isDeleted()).isTrue();
         });
-        assertThat(stored(poll).getReminderMessageId()).isNull();
+        assertThat(stored(poll).getReminderMessageIds()).isEmpty();
         assertThat(channel.allMessages()).as("nothing was posted").containsExactly(pollMessage, reminder);
     }
 
@@ -253,7 +354,7 @@ class ReminderFlowTest extends ScenarioTest {
         assertReminderFor(reminder, poll, "<@96023>");
         Poll reminded = stored(poll);
         assertThat(reminded.isClosed()).isFalse();
-        assertThat(reminded.getReminderMessageId()).isEqualTo(reminder.id());
+        assertThat(reminded.getReminderMessageIds()).containsExactly(reminder.id());
         assertThat(reminded.getLastRemindedAt()).isEqualTo(clock.millis());
 
         // The reminder is remembered on the poll, so the next sweep an hour later stays quiet.
@@ -323,6 +424,25 @@ class ReminderFlowTest extends ScenarioTest {
         });
     }
 
+    /**
+     * The sweep a scenario sees is the one it runs itself: the scheduler's real timer never fires during a test, even
+     * when the clock the bot starts on is a moment before the top of an hour (its initial delay is then a few hundred
+     * milliseconds). Without {@code Bot}'s replacement of that timer the poll below was closed by a sweep nobody asked for.
+     */
+    @Test
+    void hourlySweep_realTimerNeverFiresOnItsOwn_evenWhenTheBotStartsJustBeforeTheTopOfAnHour() throws Exception {
+        clock.set(Instant.parse("2026-04-20T08:59:59.600Z"));
+        FakeChannel channel = guild.textChannel("96091");
+        Poll expired = existingPoll(channel, GUILD_ID, "96092", List.of(dayDate(-3)), Set.of());
+        bot.start();
+
+        // The real timer would have fired 400 ms after the start; 1500 ms is far past that.
+        Await.staysFalse(Duration.ofMillis(1500), "an expired poll was closed although no sweep was run", () -> stored(expired).isClosed());
+
+        runHourlySweep();
+        Await.until("the sweep the scenario runs closes the expired poll", () -> stored(expired).isClosed());
+    }
+
     /** Slots are anchored at the start time, so a 24 hour interval starting at 18:00 means 18:00 every day. */
     @Test
     void hourlySweep_withStartTime_remindsOncePerSlotAtTheStartTime() throws Exception {
@@ -358,7 +478,7 @@ class ReminderFlowTest extends ScenarioTest {
         FakeMessage secondReminder = onlyReminderIn(channel);
         assertReminderFor(secondReminder, poll, "<@96074>");
         assertThat(channel.allMessages()).containsExactly(pollMessage, firstReminder, secondReminder);
-        assertThat(stored(poll).getReminderMessageId()).isEqualTo(secondReminder.id());
+        assertThat(stored(poll).getReminderMessageIds()).containsExactly(secondReminder.id());
     }
 
     /**

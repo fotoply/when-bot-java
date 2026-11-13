@@ -5,7 +5,9 @@ import dev.fotoply.discord.GlobalCommandRegistrar;
 import dev.fotoply.discord.MutableClock;
 import dev.fotoply.discord.service.PollAttachmentService;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.ReminderScheduler;
 import dev.fotoply.discord.store.PollStore;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.ClassPathBeanDefinitionScanner;
 import org.springframework.core.type.filter.AssignableTypeFilter;
@@ -15,6 +17,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.ScheduledExecutorService;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.withSettings;
@@ -159,6 +162,15 @@ public final class Bot implements AutoCloseable {
         created.getDefaultListableBeanFactory().registerSingleton("pollAttachmentService", offlineAttachmentService());
 
         created.registerBean(GlobalCommandRegistrar.class);
+        created.getBeanFactory().addBeanPostProcessor(new BeanPostProcessor() {
+            @Override
+            public Object postProcessBeforeInitialization(Object bean, String beanName) {
+                if (bean instanceof ReminderScheduler) {
+                    withoutRealTimer(bean);
+                }
+                return bean;
+            }
+        });
 
         ClassPathBeanDefinitionScanner scanner = new ClassPathBeanDefinitionScanner(created);
         scanner.addExcludeFilter(new AssignableTypeFilter(PollAttachmentService.class));
@@ -188,6 +200,26 @@ public final class Bot implements AutoCloseable {
                     }
                     return invocation.callRealMethod();
                 }));
+    }
+
+    /**
+     * The hourly sweep is real wall-clock machinery: the scheduler computes its initial delay from the scenario's clock
+     * and starts a real timer, so a scenario that starts the bot with its clock a moment before the top of an hour (or a
+     * real run that happens to start just before one) would get a sweep nobody asked for in the middle of the test.
+     * Scenarios run the sweep themselves with {@code runHourlySweep()}, on the real {@link ReminderScheduler} bean, so
+     * the scheduler stays wired as in production and only its executor is replaced, before its {@code @PostConstruct}
+     * schedules anything, by one that accepts the schedule and never runs it. (The unit tests of the scheduler cover
+     * the delay it computes.)
+     */
+    private static void withoutRealTimer(Object scheduler) {
+        try {
+            java.lang.reflect.Field executor = ReminderScheduler.class.getDeclaredField("scheduler");
+            executor.setAccessible(true);
+            ((ScheduledExecutorService) executor.get(scheduler)).shutdownNow();
+            executor.set(scheduler, mock(ScheduledExecutorService.class));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Could not take the real timer away from the reminder scheduler", e);
+        }
     }
 
     private void restoreBatchDelay() {

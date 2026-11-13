@@ -25,6 +25,8 @@ public class WhenSelectInteractionHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(WhenSelectInteractionHandler.class);
 
     private static final String UNAVAILABLE = "That date is no longer available. Run /when again.";
+    private static final String POST_FAILED = "Could not post the poll in this channel. "
+            + "Check that the bot can see it and send messages there, then run /when again.";
 
     private final PollService pollService;
     private final PollMessageService pollMessageService;
@@ -37,13 +39,16 @@ public class WhenSelectInteractionHandler {
     public Mono<Void> handleSelect(SelectMenuInteractionEvent event) {
         String customId = event.getCustomId();
         // The bare ids belong to setup messages from before the state moved into the ids.
-        if (InteractionIds.WHEN_FIRST.equals(customId) || customId.startsWith(InteractionIds.WHEN_FIRST_PREFIX)) {
-            return onWhenFirstSelect(event);
+        boolean first = InteractionIds.WHEN_FIRST.equals(customId) || customId.startsWith(InteractionIds.WHEN_FIRST_PREFIX);
+        boolean last = InteractionIds.WHEN_LAST.equals(customId) || customId.startsWith(InteractionIds.WHEN_LAST_PREFIX);
+        if (!first && !last) {
+            return Mono.empty();
         }
-        if (InteractionIds.WHEN_LAST.equals(customId) || customId.startsWith(InteractionIds.WHEN_LAST_PREFIX)) {
-            return onWhenLastSelect(event);
+        // /when refuses to start outside a server, so a setup select without one is forged or left over.
+        if (event.getInteraction().getGuildId().isEmpty()) {
+            return Replies.ephemeral(event, WhenSetup.SERVER_ONLY);
         }
-        return Mono.empty();
+        return first ? onWhenFirstSelect(event) : onWhenLastSelect(event);
     }
 
     /** Old setup messages and tampered ids carry no usable state, so there is nothing safe to act on. */
@@ -57,6 +62,9 @@ public class WhenSelectInteractionHandler {
             return replyExpired(event);
         }
         WhenSetup setup = parsed.get();
+        if (WhenSetup.isEveryone(setup.roleId(), event.getInteraction().getGuildId())) {
+            return Replies.ephemeral(event, WhenSetup.EVERYONE_REFUSED);
+        }
 
         if (event.getValues().isEmpty()) {
             return Replies.ephemeral(event, "No selection received.");
@@ -92,6 +100,9 @@ public class WhenSelectInteractionHandler {
             return replyExpired(event);
         }
         WhenSetup setup = parsed.get();
+        if (WhenSetup.isEveryone(setup.roleId(), event.getInteraction().getGuildId())) {
+            return Replies.ephemeral(event, WhenSetup.EVERYONE_REFUSED);
+        }
         String userId = event.getInteraction().getUser().getId().asString();
 
         if (event.getValues().isEmpty()) {
@@ -121,45 +132,71 @@ public class WhenSelectInteractionHandler {
         return event.deferEdit()
                 .then(event.getInteraction().getChannel()
                         .ofType(MessageChannel.class)
-                        .flatMap(channel -> {
-                            try {
-                                String guildId = event.getInteraction().getGuildId().map(Snowflake::asString).orElse(null);
-                                Set<String> roleIds = new LinkedHashSet<>();
-                                if (setup.roleId() != null) {
-                                    roleIds.add(setup.roleId());
-                                } else {
-                                    pollService.findDefaultRoleForChannel(channel.getId().asString()).ifPresent(roleIds::add);
-                                }
-
-                                Poll poll = pollService.createPollForDateRange(channel.getId().asString(), guildId, userId, range, roleIds);
-                                return pollMessageService.post(channel, poll, event.getInteraction().getGuildId())
-                                        .flatMap(posted -> {
-                                            try {
-                                                pollService.linkPollMessage(poll.getId(), channel.getId().asString(), posted.getId().asString());
-                                                pollService.recordPollActivity(poll.getId());
-                                            } catch (Exception persistError) {
-                                                LOGGER.warn("Failed finalizing created poll {} for user {}", poll.getId(), userId, persistError);
-                                                return Mono.empty();
-                                            }
-                                            return event.deleteReply().onErrorResume(deleteError -> {
-                                                LOGGER.warn("Failed deleting deferred setup reply for poll {}", poll.getId(), deleteError);
-                                                return Mono.empty();
-                                            });
-                                        })
-                                        .onErrorResume(createError -> {
-                                            LOGGER.warn("Failed posting poll message for poll {}", poll.getId(), createError);
-                                            try {
-                                                pollService.removePoll(poll.getId());
-                                            } catch (Exception cleanupError) {
-                                                LOGGER.warn("Failed cleaning up poll {} after post error", poll.getId(), cleanupError);
-                                            }
-                                            return Mono.empty();
-                                        });
-                            } catch (Exception creationError) {
-                                LOGGER.warn("Failed creating poll for user {} in channel {}", userId, channel.getId().asString(), creationError);
-                                return Mono.empty();
-                            }
+                        .switchIfEmpty(Mono.<MessageChannel>fromRunnable(() ->
+                                LOGGER.warn("Poll creation requires a guild text channel for user {}", userId)))
+                        .flatMap(channel -> createAndPost(event, setup, range, channel, userId))
+                        .defaultIfEmpty(false)
+                        .onErrorResume(lookupError -> {
+                            LOGGER.warn("Failed resolving the channel to create a poll for user {}", userId, lookupError);
+                            return Mono.just(false);
                         })
-                        .switchIfEmpty(Mono.fromRunnable(() -> LOGGER.warn("Poll creation requires a guild text channel for user {}", userId))));
+                        .flatMap(created -> created
+                                ? event.deleteReply()
+                                : event.editReply().withContentOrNull(POST_FAILED).withComponents(List.of()).then())
+                        .onErrorResume(replyError -> {
+                            LOGGER.warn("Failed answering the setup of user {}", userId, replyError);
+                            return Mono.empty();
+                        }));
+    }
+
+    /** Creates the poll and posts its message; false when no poll came out of it, with nothing left behind. */
+    private Mono<Boolean> createAndPost(SelectMenuInteractionEvent event, WhenSetup setup, List<LocalDate> range,
+                                        MessageChannel channel, String userId) {
+        Poll poll;
+        try {
+            String guildId = event.getInteraction().getGuildId().map(Snowflake::asString).orElse(null);
+            Set<String> roleIds = new LinkedHashSet<>();
+            if (setup.roleId() != null) {
+                roleIds.add(setup.roleId());
+            } else {
+                pollService.findDefaultRoleForChannel(channel.getId().asString())
+                        .filter(roleId -> !roleId.equals(guildId))
+                        .ifPresent(roleIds::add);
+            }
+            poll = pollService.createPollForDateRange(channel.getId().asString(), guildId, userId, range, roleIds);
+        } catch (Exception creationError) {
+            LOGGER.warn("Failed creating poll for user {} in channel {}", userId, channel.getId().asString(), creationError);
+            return Mono.just(false);
+        }
+
+        Poll created = poll;
+        return pollMessageService.post(channel, created, event.getInteraction().getGuildId())
+                .flatMap(posted -> {
+                    try {
+                        pollService.linkPollMessage(created.getId(), channel.getId().asString(), posted.getId().asString());
+                        pollService.recordPollActivity(created.getId());
+                    } catch (Exception persistError) {
+                        LOGGER.warn("Failed finalizing created poll {} for user {}", created.getId(), userId, persistError);
+                        removeQuietly(created);
+                        return posted.delete().onErrorResume(deleteError -> {
+                            LOGGER.warn("Failed deleting the message of poll {} after finalizing failed", created.getId(), deleteError);
+                            return Mono.empty();
+                        }).thenReturn(false);
+                    }
+                    return Mono.just(true);
+                })
+                .onErrorResume(createError -> {
+                    LOGGER.warn("Failed posting poll message for poll {}", created.getId(), createError);
+                    removeQuietly(created);
+                    return Mono.just(false);
+                });
+    }
+
+    private void removeQuietly(Poll poll) {
+        try {
+            pollService.removePoll(poll.getId());
+        } catch (Exception cleanupError) {
+            LOGGER.warn("Failed cleaning up poll {} after it could not be created", poll.getId(), cleanupError);
+        }
     }
 }

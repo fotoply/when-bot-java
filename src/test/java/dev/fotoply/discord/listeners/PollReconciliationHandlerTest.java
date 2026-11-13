@@ -1,5 +1,6 @@
 package dev.fotoply.discord.listeners;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -14,6 +15,7 @@ import discord4j.core.object.entity.Message;
 import discord4j.core.object.entity.channel.Channel;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -22,6 +24,12 @@ import static dev.fotoply.discord.TestDates.dates;
 
 class PollReconciliationHandlerTest {
 
+    private final ReminderService reminderService = mock(ReminderService.class);
+
+    PollReconciliationHandlerTest() {
+        when(reminderService.deleteTrackedReminder(any(Poll.class))).thenReturn(Mono.empty());
+    }
+
     @Test
     void reconcileOpenPolls_whenPollHasNoMessageId_autoClosesIt() throws Exception {
         PollService pollService = mock(PollService.class);
@@ -29,9 +37,10 @@ class PollReconciliationHandlerTest {
         when(pollService.listOpenPolls()).thenReturn(List.of(poll));
         when(pollService.closePollIfOpen("poll-missing-message")).thenReturn(true);
 
-        new PollReconciliationHandler(pollService).reconcileOpenPolls(mock(ReadyEvent.class)).block();
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(mock(ReadyEvent.class)).block();
 
         verify(pollService).closePollIfOpen("poll-missing-message");
+        verify(reminderService).deleteTrackedReminder(poll);
     }
 
     @Test
@@ -47,9 +56,10 @@ class PollReconciliationHandlerTest {
         when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
                 .thenReturn(Mono.error(new RuntimeException("Unknown Message")));
 
-        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(event).block();
 
         verify(pollService).closePollIfOpen("poll-stale");
+        verify(reminderService).deleteTrackedReminder(poll);
     }
 
     @Test
@@ -64,9 +74,10 @@ class PollReconciliationHandlerTest {
         when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
                 .thenReturn(Mono.error(new RuntimeException("temporary fetch failure")));
 
-        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(event).block();
 
         verify(pollService, never()).closePollIfOpen("poll-transient");
+        verify(reminderService, never()).deleteTrackedReminder(any(Poll.class));
     }
 
     @Test
@@ -76,7 +87,7 @@ class PollReconciliationHandlerTest {
         when(pollService.listOpenPolls()).thenReturn(List.of(poll));
         when(pollService.closePollIfOpen("poll-close-fails")).thenThrow(new RuntimeException("db locked"));
 
-        new PollReconciliationHandler(pollService).reconcileOpenPolls(mock(ReadyEvent.class)).block();
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(mock(ReadyEvent.class)).block();
 
         verify(pollService).closePollIfOpen("poll-close-fails");
     }
@@ -94,7 +105,7 @@ class PollReconciliationHandlerTest {
         when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
                 .thenReturn(Mono.error(new RuntimeException("Unknown Message")));
 
-        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(event).block();
 
         verify(pollService).closePollIfOpen("poll-stale-close-fails");
     }
@@ -112,7 +123,7 @@ class PollReconciliationHandlerTest {
         when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
                 .thenReturn(Mono.error(new RuntimeException("Unknown Channel")));
 
-        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(event).block();
 
         verify(pollService).closePollIfOpen("poll-stale-channel");
     }
@@ -129,7 +140,7 @@ class PollReconciliationHandlerTest {
         when(client.getChannelById(Snowflake.of("1001")).ofType(GuildMessageChannel.class))
                 .thenReturn(Mono.error(new RuntimeException()));
 
-        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(event).block();
 
         verify(pollService, never()).closePollIfOpen("poll-null-message-error");
     }
@@ -149,7 +160,7 @@ class PollReconciliationHandlerTest {
         when(channel.getGuildId()).thenReturn(Snowflake.of("7001"));
         when(channel.getMessageById(Snowflake.of("5557"))).thenReturn(Mono.just(mock(Message.class)));
 
-        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+        new PollReconciliationHandler(pollService, reminderService).reconcileOpenPolls(event).block();
 
         verify(pollService).setPollGuild("poll-guild-write-fails", "7001");
         verify(channel).getMessageById(Snowflake.of("5557"));

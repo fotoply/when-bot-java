@@ -5,7 +5,6 @@ import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.util.PollRender;
 import discord4j.rest.util.Permission;
 import discord4j.rest.util.PermissionSet;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -306,7 +305,6 @@ class PollCommandFlowTest extends ScenarioTest {
     }
 
     @Test
-    @Disabled("Known issue: /poll list prints ids as \"#id\", but /poll repost only accepts the bare id")
     void pollRepost_acceptsTheIdExactlyAsPollListPrintsIt() {
         bot.start();
         FakeUser creator = discord.user("1001");
@@ -319,5 +317,47 @@ class PollCommandFlowTest extends ScenarioTest {
         assertThat(repost.content()).isEqualTo("Poll reposted.");
         assertAnsweredAfterDeferral(repost, "Poll reposted.");
         assertThat(onlyMessageIn(destination).id()).isEqualTo(stored(poll).getMessageId());
+    }
+
+    @Test
+    void pollRepost_whenTheIdIsPaddedWithSpaces_stillFindsThePoll() {
+        bot.start();
+        FakeUser creator = discord.user("1001");
+        FakeChannel source = guild.textChannel("98125");
+        FakeChannel destination = postableBy(guild.textChannel("98126"), creator);
+        Poll poll = createPollThroughWhenFlow(creator, source, day(2), day(3));
+
+        InteractionHandle repost = repost(creator, source, " # " + poll.getId() + " ", destination);
+
+        assertAnsweredAfterDeferral(repost, "Poll reposted.");
+    }
+
+    @Test
+    void pollRepost_whenOnlyTheHashIsGiven_isAnUnknownPoll() {
+        bot.start();
+        FakeUser creator = discord.user("1001");
+        FakeChannel source = guild.textChannel("98127");
+        createPollThroughWhenFlow(creator, source, day(2), day(3));
+
+        InteractionHandle repost = repost(creator, source, "#", null);
+
+        assertRepliedEphemerally(repost, "Unknown poll id");
+    }
+
+    @Test
+    void pollCommands_inADirectMessage_sayTheyOnlyWorkInAServer() {
+        bot.start();
+        FakeUser creator = discord.user("1001");
+        FakeChannel source = guild.textChannel("98128");
+        Poll poll = createPollThroughWhenFlow(creator, source, day(2), day(3));
+        FakeChannel dm = discord.dmChannel("98129");
+
+        InteractionHandle list = creator.in(dm).slash("poll").sub("list").emit();
+        InteractionHandle repost = repost(creator, dm, poll.getId(), null);
+
+        assertRepliedEphemerally(list, "The /poll command only works in a server.");
+        assertRepliedEphemerally(repost, "The /poll command only works in a server.");
+        assertThat(dm.messages()).isEmpty();
+        assertThat(stored(poll).getChannelId()).isEqualTo(source.id());
     }
 }

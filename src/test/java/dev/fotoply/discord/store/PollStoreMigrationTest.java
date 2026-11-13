@@ -185,6 +185,46 @@ class PollStoreMigrationTest {
     }
 
     /**
+     * Databases written before a reminder could span several messages hold one plain id in
+     * reminder_message_id; newer ones hold a JSON array. Both must read as the list of tracked messages,
+     * and the first write after the upgrade turns a plain id into an array.
+     */
+    @Test
+    void dbMigration_constructor_whenReminderMessageIdIsPlainOrJson_readsBothShapes() throws Exception {
+        Path db = tempDir.resolve("reminder-ids.db");
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            for (String id : List.of("plain", "array", "blank", "broken", "none")) {
+                store.createPoll("c1", "u1", dates("2026-04-19"), null);
+            }
+        }
+        List<String> pollIds = new ArrayList<>();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + db.toAbsolutePath());
+             Statement stmt = conn.createStatement()) {
+            try (ResultSet rs = stmt.executeQuery("SELECT id FROM polls ORDER BY rowid")) {
+                while (rs.next()) {
+                    pollIds.add(rs.getString(1));
+                }
+            }
+            String[] stored = {"'123456'", "'[\"11\",\"22\",\"33\"]'", "'  '", "'[\"11\"'", "NULL"};
+            for (int i = 0; i < stored.length; i++) {
+                stmt.execute("UPDATE polls SET reminder_message_id = " + stored[i] + " WHERE id = '" + pollIds.get(i) + "'");
+            }
+        }
+
+        try (PollStore store = new PollStore(new ObjectMapper(), db)) {
+            assertThat(store.findById(pollIds.get(0)).orElseThrow().getReminderMessageIds()).containsExactly("123456");
+            assertThat(store.findById(pollIds.get(1)).orElseThrow().getReminderMessageIds()).containsExactly("11", "22", "33");
+            assertThat(store.findById(pollIds.get(2)).orElseThrow().getReminderMessageIds()).isEmpty();
+            assertThat(store.findById(pollIds.get(3)).orElseThrow().getReminderMessageIds()).isEmpty();
+            assertThat(store.findById(pollIds.get(4)).orElseThrow().getReminderMessageIds()).isEmpty();
+
+            store.setReminderMessageIds(pollIds.get(0), List.of("123456", "123457"));
+            assertThat(store.findById(pollIds.get(0)).orElseThrow().getReminderMessageIds()).containsExactly("123456", "123457");
+        }
+    }
+
+    /**
      * Older databases keyed channel settings by guild and channel and kept the reminder throttle in
      * there too. Upgrading must keep every setting, prefer a real guild's row over one written under
      * an empty guild id, and hand each poll its channel's last reminder time.

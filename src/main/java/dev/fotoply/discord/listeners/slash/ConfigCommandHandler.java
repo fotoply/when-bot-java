@@ -2,6 +2,7 @@ package dev.fotoply.discord.listeners.slash;
 
 import dev.fotoply.discord.GlobalCommandRegistrar;
 import dev.fotoply.discord.listeners.Replies;
+import dev.fotoply.discord.listeners.WhenSetup;
 import dev.fotoply.discord.service.ConfigService;
 import dev.fotoply.discord.service.PermissionService;
 import discord4j.core.event.domain.interaction.ChatInputInteractionEvent;
@@ -143,7 +144,9 @@ public class ConfigCommandHandler implements SlashCommandHandler {
     private Mono<Void> handleDefaultRoleConfig(ChatInputInteractionEvent event, String channelId,
                                                ApplicationCommandInteractionOption subcommand) {
         return switch (action(subcommand)) {
+            // A default role equal to the guild id is an @everyone from before that was refused: it means no role.
             case "show" -> Replies.ephemeral(event, configService.getDefaultRole(channelId)
+                    .filter(roleId -> !WhenSetup.isEveryone(roleId, event.getInteraction().getGuildId()))
                     .map(roleId -> "Default role: <@&" + roleId + ">")
                     .orElse("Default role is not set."));
             case "clear" -> {
@@ -151,7 +154,10 @@ public class ConfigCommandHandler implements SlashCommandHandler {
                 yield Replies.ephemeral(event, "Default role cleared.");
             }
             case "set" -> valueOption(subcommand, "role")
-                    .map(value -> value.asRole().flatMap(role -> {
+                    .map(value -> WhenSetup.isEveryone(value.asSnowflake().asString(), event.getInteraction().getGuildId())
+                            ? Replies.ephemeral(event, "@everyone cannot be the default role. "
+                            + "Clear the default role to ask everyone who can see the channel.")
+                            : value.asRole().flatMap(role -> {
                         configService.setDefaultRole(channelId, role.getId().asString());
                         return Replies.ephemeral(event, "Default role set to <@&" + role.getId().asString() + ">.");
                     }))

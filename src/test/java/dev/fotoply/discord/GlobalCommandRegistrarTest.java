@@ -1,11 +1,17 @@
 package dev.fotoply.discord;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import java.nio.file.Path;
 import java.nio.file.Files;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Disabled;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import discord4j.common.JacksonResources;
 import discord4j.discordjson.json.ApplicationCommandData;
+import discord4j.discordjson.json.ApplicationCommandRequest;
+import org.mockito.ArgumentCaptor;
 import discord4j.rest.RestClient;
 import discord4j.rest.service.ApplicationService;
 import org.junit.jupiter.api.Test;
@@ -46,6 +52,29 @@ class GlobalCommandRegistrarTest {
         verify(appService).bulkOverwriteGlobalApplicationCommand(eq(123L), anyList());
         verify(appService, never()).deleteGuildApplicationCommand(eq(123L), ArgumentMatchers.anyLong(), ArgumentMatchers.anyLong());
         verify(appService, never()).bulkOverwriteGuildApplicationCommand(eq(123L), ArgumentMatchers.anyLong(), anyList());
+    }
+
+    /** Commands in a direct message would have nothing to work on, so every definition is restricted to servers. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void registerCommands_refresh_sendsEveryCommandRestrictedToGuilds() throws Exception {
+        RestClient client = mock(RestClient.class);
+        ApplicationService appService = mock(ApplicationService.class);
+        when(client.getApplicationService()).thenReturn(appService);
+        when(client.getApplicationId()).thenReturn(Mono.just(123L));
+        ArgumentCaptor<List<ApplicationCommandRequest>> sent = ArgumentCaptor.forClass(List.class);
+        when(appService.bulkOverwriteGlobalApplicationCommand(eq(123L), sent.capture())).thenReturn(Flux.empty());
+
+        new TestGlobalCommandRegistrar(client, "").refreshCommands();
+
+        ObjectMapper json = JacksonResources.create().getObjectMapper();
+        assertThat(sent.getValue()).extracting(ApplicationCommandRequest::name)
+                .containsExactlyInAnyOrder("config", "poll", "remind", "Reopen poll", "when");
+        for (ApplicationCommandRequest command : sent.getValue()) {
+            JsonNode contexts = json.readTree(json.writeValueAsString(command)).get("contexts");
+            assertThat(contexts).as("the contexts of %s on the wire", command.name()).isNotNull();
+            assertThat(contexts.toString()).as("the contexts of %s on the wire", command.name()).isEqualTo("[0]");
+        }
     }
 
     @Test

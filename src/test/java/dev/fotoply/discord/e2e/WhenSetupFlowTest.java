@@ -1,7 +1,12 @@
 package dev.fotoply.discord.e2e;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dev.fotoply.discord.ChannelConfigKeys;
 import dev.fotoply.discord.InteractionIds;
+import dev.fotoply.discord.listeners.WhenSelectInteractionHandler;
 import dev.fotoply.discord.listeners.WhenSetup;
 import dev.fotoply.discord.store.Poll;
 import dev.fotoply.discord.util.DateUtil;
@@ -9,10 +14,11 @@ import discord4j.core.object.component.ActionRow;
 import discord4j.core.object.component.Button;
 import discord4j.core.object.component.SelectMenu;
 import discord4j.core.object.component.TopLevelMessageComponent;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -25,6 +31,22 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @Timeout(5)
 class WhenSetupFlowTest extends ScenarioTest {
+
+    /**
+     * The scenarios about the weekends-only option run on a Wednesday: the weekend is Friday to Sunday, so on a Friday
+     * (or Saturday, Sunday) the first dates on offer are weekend days anyway and a bot that ignored the option would
+     * pass them. From a Wednesday the first dates on offer without the option are weekdays, whatever day the suite runs on.
+     */
+    private static final Instant A_WEDNESDAY = Instant.parse("2026-11-11T12:00:00Z");
+
+    private void runOnAWednesday() {
+        clock.set(A_WEDNESDAY);
+    }
+
+    private static final String POST_FAILED = "Could not post the poll in this channel. "
+            + "Check that the bot can see it and send messages there, then run /when again.";
+    private static final String EVERYONE_REFUSED = "@everyone cannot be used as the role. "
+            + "Leave the role out to ask everyone who can see this channel.";
 
     @Test
     void highLevelWhenFlow_afterStartup_createsPollAndBuildsExpectedMessages() {
@@ -212,10 +234,73 @@ class WhenSetupFlowTest extends ScenarioTest {
         channel.answerLookupsWithNothing();
         InteractionHandle lastSelect = finishSetup(user, channel, afterFirst, day(2));
 
-        assertThat(lastSelect.initialResponse()).contains(InteractionHandle.Response.DEFER_EDIT);
-        assertThat(lastSelect.calls()).containsExactly("deferEdit");
+        assertTold(lastSelect, afterFirst);
         assertThat(channel.messages()).isEmpty();
         assertThat(pollStore().openPolls()).isEmpty();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenTheChannelCannotBeResolved_tellsTheUserAndCreatesNoPoll() {
+        bot.start();
+        FakeUser user = discord.user("95061");
+        FakeChannel channel = guild.textChannel("95062");
+        SetupMenus setup = startSetup(user, channel, null, null);
+        SetupMenus afterFirst = selectInFirstMenu(user, channel, setup, day(2));
+
+        channel.delete();
+        InteractionHandle lastSelect = finishSetup(user, channel, afterFirst, day(2));
+
+        assertTold(lastSelect, afterFirst);
+        assertThat(pollStore().openPolls()).isEmpty();
+    }
+
+    /** The user was told, in the setup message itself, that no poll was posted, and the menus are gone. */
+    private static void assertTold(InteractionHandle lastSelect, SetupMenus menus) {
+        assertThat(lastSelect.initialResponse()).contains(InteractionHandle.Response.DEFER_EDIT);
+        assertThat(lastSelect.calls()).containsExactly("deferEdit", "editReply: " + POST_FAILED);
+        assertThat(menus.message().content()).isEqualTo(POST_FAILED);
+        assertThat(menus.message().components()).as("the setup menus are gone").isEmpty();
+        assertThat(menus.message().isDeleted()).isFalse();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenAPollIsCreated_logsNoWarningAboutAMissingChannel() {
+        bot.start();
+        FakeChannel channel = guild.textChannel("95071");
+
+        List<String> warnings = warningsLoggedWhile(() ->
+                createPollThroughWhenFlow(discord.user("95072"), channel, day(2), day(3)));
+
+        assertThat(warnings).isEmpty();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenTheChannelLookupIsEmpty_logsTheWarningAboutAMissingChannel() {
+        bot.start();
+        FakeChannel channel = guild.textChannel("95073");
+        FakeUser user = discord.user("95074");
+        SetupMenus afterFirst = selectInFirstMenu(user, channel, startSetup(user, channel, null, null), day(2));
+        channel.answerLookupsWithNothing();
+
+        List<String> warnings = warningsLoggedWhile(() -> finishSetup(user, channel, afterFirst, day(2)));
+
+        assertThat(warnings).containsExactly("Poll creation requires a guild text channel for user 95074");
+    }
+
+    private static List<String> warningsLoggedWhile(Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(WhenSelectInteractionHandler.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(logs);
+        }
+        return logs.list.stream()
+                .filter(entry -> entry.getLevel() == Level.WARN)
+                .map(ILoggingEvent::getFormattedMessage)
+                .toList();
     }
 
     @Test
@@ -287,7 +372,7 @@ class WhenSetupFlowTest extends ScenarioTest {
         channel.failPostingWith(new RuntimeException("message post denied"));
         InteractionHandle lastSelect = finishSetup(user, channel, afterFirst, day(3));
 
-        assertThat(lastSelect.initialResponse()).contains(InteractionHandle.Response.DEFER_EDIT);
+        assertTold(lastSelect, afterFirst);
         assertThat(channel.messages()).isEmpty();
         assertThat(pollStore().openPolls()).isEmpty();
     }
@@ -429,6 +514,7 @@ class WhenSetupFlowTest extends ScenarioTest {
     }
 
     private void assertTwoParallelSetupsStayIndependent(boolean finishFirstSetupFirst) {
+        runOnAWednesday();
         bot.start();
         FakeUser user = discord.user("98201");
         FakeChannel channel = guild.textChannel("98202");
@@ -469,6 +555,7 @@ class WhenSetupFlowTest extends ScenarioTest {
 
     @Test
     void highLevelWhenFlow_weekendsOnly_isCarriedThroughPagingAndSelectionToTheCreatedPoll() {
+        runOnAWednesday();
         bot.start();
         FakeUser user = discord.user("98211");
         FakeChannel channel = guild.textChannel("98212");
@@ -529,6 +616,7 @@ class WhenSetupFlowTest extends ScenarioTest {
     @Test
     @Timeout(15)
     void highLevelWhenFlow_whenSetupIsCompletedAfterARestart_keepsTheRoleAndTheWeekendsOnlyChoice() {
+        runOnAWednesday();
         bot.start();
         FakeUser user = discord.user("98021");
         FakeChannel channel = guild.textChannel("98022");
@@ -551,7 +639,6 @@ class WhenSetupFlowTest extends ScenarioTest {
     }
 
     @Test
-    @Disabled("Known issue: when the poll message cannot be posted the user is left with the setup menus and no explanation")
     void highLevelWhenFlow_whenPollPostFails_tellsTheUser() {
         bot.start();
         FakeUser user = discord.user("98041");
@@ -563,19 +650,80 @@ class WhenSetupFlowTest extends ScenarioTest {
         InteractionHandle lastSelect = finishSetup(user, channel, afterFirst, day(3));
 
         assertThat(pollStore().openPolls()).isEmpty();
-        // Editing the setup reply or sending a follow-up would both do.
-        assertThat(lastSelect.calls())
-                .anyMatch(call -> call.startsWith("editReply") || call.startsWith("followup") || call.startsWith("reply"));
+        assertTold(lastSelect, afterFirst);
+        assertThat(afterFirst.message().content()).as("no exception text reaches the user").doesNotContain("Missing Permissions");
+        assertThat(channel.messages()).isEmpty();
     }
 
     @Test
-    @Disabled("Known issue: /when works in a direct message, where the resulting poll can never refresh or remind")
     void highLevelWhenFlow_inADirectMessage_isRefused() {
         bot.start();
 
         InteractionHandle slashWhen = discord.user("98051").in(discord.dmChannel("98052")).slash("when").emit();
 
-        assertThat(slashWhen.calls()).noneMatch(call -> call.contains(SETUP_TEXT));
+        assertRepliedEphemerally(slashWhen, "The /when command only works in a server.");
+        assertThat(slashWhen.components()).as("no setup menus").isEmpty();
+        assertThat(pollStore().openPolls()).isEmpty();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenASetupSelectArrivesWithoutAGuild_createsNoPoll() {
+        bot.start();
+        FakeChannel dm = discord.dmChannel("98053");
+        String firstId = new WhenSetup(null, false, 0, null).firstCustomId();
+        String lastId = new WhenSetup(null, false, 0, dayDate(2)).lastCustomId();
+
+        for (String customId : List.of(firstId, lastId)) {
+            InteractionHandle select = discord.user("98054").in(dm)
+                    .forgedSelect(customId, "a setup message from before /when was refused outside servers", day(2))
+                    .emit();
+
+            assertRepliedEphemerally(select, "The /when command only works in a server.");
+        }
+        assertThat(pollStore().openPolls()).isEmpty();
+        assertThat(dm.messages()).isEmpty();
+    }
+
+    @Test
+    void highLevelWhenFlow_withTheEveryoneRole_isRefusedWithoutMenus() {
+        bot.start();
+        guild.role(GUILD_ID, "@everyone");
+
+        InteractionHandle slashWhen = discord.user("98055").in(guild.textChannel("98056")).slash("when").roleOption("role", GUILD_ID).emit();
+
+        assertRepliedEphemerally(slashWhen, EVERYONE_REFUSED);
+        assertThat(slashWhen.components()).as("no setup menus").isEmpty();
+        assertThat(pollStore().openPolls()).isEmpty();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenASetupSelectCarriesTheEveryoneRole_createsNoPoll() {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98057");
+        String firstId = new WhenSetup(GUILD_ID, false, 0, null).firstCustomId();
+        String lastId = new WhenSetup(GUILD_ID, false, 0, dayDate(2)).lastCustomId();
+
+        for (String customId : List.of(firstId, lastId)) {
+            InteractionHandle select = discord.user("98058").in(channel)
+                    .forgedSelect(customId, "a setup whose role is @everyone, from before that was refused", day(2))
+                    .emit();
+
+            assertRepliedEphemerally(select, EVERYONE_REFUSED);
+        }
+        assertThat(pollStore().openPolls()).isEmpty();
+        assertThat(channel.messages()).isEmpty();
+    }
+
+    @Test
+    void highLevelWhenFlow_whenTheChannelDefaultRoleIsTheEveryoneRole_createsThePollWithoutRole() {
+        bot.start();
+        FakeChannel channel = guild.textChannel("98059");
+        pollStore().setChannelConfig(channel.id(), ChannelConfigKeys.DEFAULT_ROLE, GUILD_ID);
+
+        Poll poll = createPollThroughWhenFlow(discord.user("98060"), channel, day(2), day(3));
+
+        assertThat(poll.getRoleIds()).isEmpty();
+        assertThat(onlyMessageIn(channel).content()).startsWith("Poll\n").doesNotContain("<@&");
     }
 
     @Test

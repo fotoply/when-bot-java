@@ -1,5 +1,6 @@
 {
   "name": "Reopen poll",
+  "contexts": [0],
   "type": 3,
   "default_member_permissions": "8"
 }

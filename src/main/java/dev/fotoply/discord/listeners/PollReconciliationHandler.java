@@ -1,6 +1,7 @@
 package dev.fotoply.discord.listeners;
 
 import dev.fotoply.discord.service.PollService;
+import dev.fotoply.discord.service.ReminderService;
 import dev.fotoply.discord.store.Poll;
 import discord4j.common.util.Snowflake;
 import discord4j.core.event.domain.lifecycle.ReadyEvent;
@@ -16,9 +17,11 @@ public class PollReconciliationHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(PollReconciliationHandler.class);
 
     private final PollService pollService;
+    private final ReminderService reminderService;
 
-    public PollReconciliationHandler(PollService pollService) {
+    public PollReconciliationHandler(PollService pollService, ReminderService reminderService) {
         this.pollService = pollService;
+        this.reminderService = reminderService;
     }
 
     public Mono<Void> reconcileOpenPolls(ReadyEvent event) {
@@ -26,7 +29,9 @@ public class PollReconciliationHandler {
             for (Poll poll : pollService.listOpenPolls()) {
                 if (poll.getMessageId() == null || poll.getMessageId().isBlank()) {
                     try {
-                        pollService.closePollIfOpen(poll.getId());
+                        if (pollService.closePollIfOpen(poll.getId())) {
+                            reminderService.deleteTrackedReminder(poll).subscribe();
+                        }
                     } catch (Exception e) {
                         LOGGER.warn("Failed to auto-close poll without message id {}", poll.getId(), e);
                     }
@@ -41,7 +46,10 @@ public class PollReconciliationHandler {
                             String message = fetchError.getMessage() == null ? "" : fetchError.getMessage();
                             if (message.contains("Unknown Channel") || message.contains("Unknown Message")) {
                                 try {
-                                    pollService.closePollIfOpen(poll.getId());
+                                    if (pollService.closePollIfOpen(poll.getId())) {
+                                        // Gone with its channel there is nothing to delete; otherwise the reminder is still there.
+                                        return reminderService.deleteTrackedReminder(poll).then(Mono.empty());
+                                    }
                                 } catch (Exception e) {
                                     LOGGER.warn("Failed to close stale poll {}", poll.getId(), e);
                                 }
