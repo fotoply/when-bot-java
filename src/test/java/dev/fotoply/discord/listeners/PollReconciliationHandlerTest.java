@@ -1,6 +1,7 @@
 package dev.fotoply.discord.listeners;
 
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -9,6 +10,8 @@ import static org.mockito.Mockito.when;
 import discord4j.common.util.Snowflake;
 import discord4j.core.GatewayDiscordClient;
 import discord4j.core.event.domain.lifecycle.ReadyEvent;
+import discord4j.core.object.entity.Message;
+import discord4j.core.object.entity.channel.Channel;
 import discord4j.core.object.entity.channel.GuildMessageChannel;
 import dev.fotoply.discord.service.PollService;
 import dev.fotoply.discord.store.Poll;
@@ -129,6 +132,28 @@ class PollReconciliationHandlerTest {
         new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
 
         verify(pollService, never()).closePollIfOpen("poll-null-message-error");
+    }
+
+    @Test
+    void reconcileOpenPolls_whenRecordingTheGuildFails_stillChecksThePollMessageAndKeepsThePoll() throws Exception {
+        PollService pollService = mock(PollService.class);
+        Poll poll = poll("poll-guild-write-fails", "5557");
+        when(pollService.listOpenPolls()).thenReturn(List.of(poll));
+        doThrow(new RuntimeException("db locked")).when(pollService).setPollGuild("poll-guild-write-fails", "7001");
+
+        ReadyEvent event = mock(ReadyEvent.class);
+        GatewayDiscordClient client = mock(GatewayDiscordClient.class);
+        GuildMessageChannel channel = mock(GuildMessageChannel.class);
+        when(event.getClient()).thenReturn(client);
+        when(client.getChannelById(Snowflake.of("1001"))).thenReturn(Mono.<Channel>just(channel));
+        when(channel.getGuildId()).thenReturn(Snowflake.of("7001"));
+        when(channel.getMessageById(Snowflake.of("5557"))).thenReturn(Mono.just(mock(Message.class)));
+
+        new PollReconciliationHandler(pollService).reconcileOpenPolls(event).block();
+
+        verify(pollService).setPollGuild("poll-guild-write-fails", "7001");
+        verify(channel).getMessageById(Snowflake.of("5557"));
+        verify(pollService, never()).closePollIfOpen("poll-guild-write-fails");
     }
 
     private static Poll poll(String pollId, String messageId) {
