@@ -2,7 +2,6 @@ package dev.fotoply.discord.store;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import java.nio.file.Files;
-import org.junit.jupiter.api.Disabled;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.fotoply.discord.ChannelConfigKeys;
 import org.junit.jupiter.api.Test;
@@ -1105,7 +1104,6 @@ class PollStoreTest {
     }
 
     @Test
-    @Disabled("Known issue: createPoll writes the poll and its dates in separate transactions, so a failure in between leaves an orphan")
     void pollLifecycle_createPoll_whenItFailsHalfway_leavesNothingBehind() throws Exception {
         try (PollStore store = new PollStore(new ObjectMapper(), tempDir.resolve("atomic-create.db"))) {
             // Any failure after the first INSERT will do; a repeated date is the easiest to provoke.

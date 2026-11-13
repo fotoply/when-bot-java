@@ -218,27 +218,30 @@ public class PollStore implements AutoCloseable {
         Poll poll = new Poll(pollId, channelId, creatorId, dates, roleIds, now);
         poll.setGuildId(guildId);
 
-        try (PreparedStatement insert = connection.prepareStatement(
-                "INSERT INTO polls(id, channel_id, creator_id, message_id, closed, view_mode, reminder_message_id, roles, ready_notified_at, ready_notified_dates, created_at, guild_id) VALUES (?, ?, ?, NULL, 0, 'LIST', NULL, ?, NULL, NULL, ?, ?)")) {
-            insert.setString(1, poll.getId());
-            insert.setString(2, channelId);
-            insert.setString(3, creatorId);
-            insert.setString(4, roleIds == null || roleIds.isEmpty() ? null : mapper.writeValueAsString(roleIds));
-            insert.setLong(5, now);
-            insert.setString(6, guildId);
-            insert.executeUpdate();
-        }
+        // One transaction, so a failure part-way leaves no open poll without its dates behind.
+        inTransaction(() -> {
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO polls(id, channel_id, creator_id, message_id, closed, view_mode, reminder_message_id, roles, ready_notified_at, ready_notified_dates, created_at, guild_id) VALUES (?, ?, ?, NULL, 0, 'LIST', NULL, ?, NULL, NULL, ?, ?)")) {
+                insert.setString(1, poll.getId());
+                insert.setString(2, channelId);
+                insert.setString(3, creatorId);
+                insert.setString(4, roleIds == null || roleIds.isEmpty() ? null : mapper.writeValueAsString(roleIds));
+                insert.setLong(5, now);
+                insert.setString(6, guildId);
+                insert.executeUpdate();
+            }
 
-        try (PreparedStatement insertDate = connection.prepareStatement("INSERT INTO poll_dates(poll_id, date) VALUES (?, ?)")) {
-            for (LocalDate date : poll.getDates()) {
+            try (PreparedStatement insertDate = connection.prepareStatement("INSERT INTO poll_dates(poll_id, date) VALUES (?, ?)")) {
+                for (LocalDate date : poll.getDates()) {
+                    insertDate.setString(1, poll.getId());
+                    insertDate.setString(2, DateUtil.formatIso(date));
+                    insertDate.executeUpdate();
+                }
                 insertDate.setString(1, poll.getId());
-                insertDate.setString(2, DateUtil.formatIso(date));
+                insertDate.setString(2, NONE);
                 insertDate.executeUpdate();
             }
-            insertDate.setString(1, poll.getId());
-            insertDate.setString(2, NONE);
-            insertDate.executeUpdate();
-        }
+        });
 
         return poll;
     }
